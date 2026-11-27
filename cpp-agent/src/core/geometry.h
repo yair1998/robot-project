@@ -6,6 +6,13 @@ namespace robot {
 
 constexpr double kPi = 3.14159265358979323846;
 
+// An angle mapped to (-pi, pi]. Angles in this code base are radians, counter-clockwise positive, 0 = +x (as in
+// bearing() and advance()).
+inline double normalizeAngle(double radians) {
+    double r = std::remainder(radians, 2.0 * kPi);   // [-pi, pi]
+    return r <= -kPi ? r + 2.0 * kPi : r;
+}
+
 struct Point {
     double x = 0.0;
     double y = 0.0;

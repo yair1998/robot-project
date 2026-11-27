@@ -39,11 +39,15 @@ public:
     double effectiveRequestedSpeed() const;
     bool streamBroken() const { return stream_broken_; }
     uint64_t legId() const { return leg_id_; }
+    int64_t activeCommandId() const { return active_command_id_; }
     uint64_t ignoredNonPositiveSpeeds() const { return ignored_nonpositive_speeds_; }
     const NavDecision& lastNav() const { return last_nav_; }
     const SafetyOutput& lastSafety() const { return last_safety_; }
     const LocalPerceptionState& lastPerception() const { return last_perception_; }
     const LocalSafetyController& safety() const { return safety_; }
+    // The robot pose at robot-clock time t (any thread may call these; only tick() writes the history).
+    PoseLookup poseAt(SteadyTime t) const { return pose_history_.poseAt(t); }
+    const PoseHistory& poseHistory() const { return pose_history_; }
 
 private:
     void applyDirectives(const JavaDirectives& d);
@@ -63,6 +67,7 @@ private:
     Point target_;
     Point leg_start_;
     uint64_t leg_id_ = 0;
+    int64_t active_command_id_ = 0;   // the command that carried the active waypoint (0 = none yet)
     bool java_stop_ = false;
     bool slow_down_active_ = false;
     std::optional<double> slow_down_speed_;
@@ -75,6 +80,8 @@ private:
     NavDecision last_nav_;
     SafetyOutput last_safety_;
     LocalPerceptionState last_perception_;
+    PoseHistory pose_history_;
+    bool pose_history_seeded_ = false;
 };
 
 }  // namespace robot

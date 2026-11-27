@@ -92,6 +92,32 @@ inline bool CommandType_Parse(
   return ::PROTOBUF_NAMESPACE_ID::internal::ParseNamedEnum<CommandType>(
     CommandType_descriptor(), name, value);
 }
+enum LocalStopCause : int {
+  LOCAL_STOP_CAUSE_UNSPECIFIED = 0,
+  LOCAL_STOP_CAUSE_PATH_BLOCKED = 1,
+  LOCAL_STOP_CAUSE_SYSTEM_FAULT = 2,
+  LocalStopCause_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
+  LocalStopCause_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
+};
+bool LocalStopCause_IsValid(int value);
+constexpr LocalStopCause LocalStopCause_MIN = LOCAL_STOP_CAUSE_UNSPECIFIED;
+constexpr LocalStopCause LocalStopCause_MAX = LOCAL_STOP_CAUSE_SYSTEM_FAULT;
+constexpr int LocalStopCause_ARRAYSIZE = LocalStopCause_MAX + 1;
+
+const ::PROTOBUF_NAMESPACE_ID::EnumDescriptor* LocalStopCause_descriptor();
+template<typename T>
+inline const std::string& LocalStopCause_Name(T enum_t_value) {
+  static_assert(::std::is_same<T, LocalStopCause>::value ||
+    ::std::is_integral<T>::value,
+    "Incorrect type passed to function LocalStopCause_Name.");
+  return ::PROTOBUF_NAMESPACE_ID::internal::NameOfEnum(
+    LocalStopCause_descriptor(), enum_t_value);
+}
+inline bool LocalStopCause_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, LocalStopCause* value) {
+  return ::PROTOBUF_NAMESPACE_ID::internal::ParseNamedEnum<LocalStopCause>(
+    LocalStopCause_descriptor(), name, value);
+}
 // ===================================================================
 
 class Waypoint final :
@@ -382,6 +408,9 @@ class Telemetry final :
     kTimestampFieldNumber = 6,
     kNearestObstacleDistanceFieldNumber = 7,
     kEmergencyStopFieldNumber = 8,
+    kLocalStopCauseFieldNumber = 9,
+    kActiveCommandIdFieldNumber = 10,
+    kBodyYawRadFieldNumber = 11,
   };
   // string robot_id = 1;
   void clear_robot_id();
@@ -433,7 +462,11 @@ class Telemetry final :
   void _internal_set_battery(double value);
   public:
 
-  // int64 timestamp = 6;
+  // optional int64 timestamp = 6;
+  bool has_timestamp() const;
+  private:
+  bool _internal_has_timestamp() const;
+  public:
   void clear_timestamp();
   int64_t timestamp() const;
   void set_timestamp(int64_t value);
@@ -464,6 +497,37 @@ class Telemetry final :
   void _internal_set_emergency_stop(bool value);
   public:
 
+  // .robotagent.LocalStopCause local_stop_cause = 9;
+  void clear_local_stop_cause();
+  ::robotagent::LocalStopCause local_stop_cause() const;
+  void set_local_stop_cause(::robotagent::LocalStopCause value);
+  private:
+  ::robotagent::LocalStopCause _internal_local_stop_cause() const;
+  void _internal_set_local_stop_cause(::robotagent::LocalStopCause value);
+  public:
+
+  // int64 active_command_id = 10;
+  void clear_active_command_id();
+  int64_t active_command_id() const;
+  void set_active_command_id(int64_t value);
+  private:
+  int64_t _internal_active_command_id() const;
+  void _internal_set_active_command_id(int64_t value);
+  public:
+
+  // optional double body_yaw_rad = 11;
+  bool has_body_yaw_rad() const;
+  private:
+  bool _internal_has_body_yaw_rad() const;
+  public:
+  void clear_body_yaw_rad();
+  double body_yaw_rad() const;
+  void set_body_yaw_rad(double value);
+  private:
+  double _internal_body_yaw_rad() const;
+  void _internal_set_body_yaw_rad(double value);
+  public:
+
   // @@protoc_insertion_point(class_scope:robotagent.Telemetry)
  private:
   class _Internal;
@@ -482,6 +546,9 @@ class Telemetry final :
     int64_t timestamp_;
     double nearest_obstacle_distance_;
     bool emergency_stop_;
+    int local_stop_cause_;
+    int64_t active_command_id_;
+    double body_yaw_rad_;
   };
   union { Impl_ _impl_; };
   friend struct ::TableStruct_robot_5fchannel_2eproto;
@@ -877,9 +944,17 @@ inline void Telemetry::set_battery(double value) {
   // @@protoc_insertion_point(field_set:robotagent.Telemetry.battery)
 }
 
-// int64 timestamp = 6;
+// optional int64 timestamp = 6;
+inline bool Telemetry::_internal_has_timestamp() const {
+  bool value = (_impl_._has_bits_[0] & 0x00000001u) != 0;
+  return value;
+}
+inline bool Telemetry::has_timestamp() const {
+  return _internal_has_timestamp();
+}
 inline void Telemetry::clear_timestamp() {
   _impl_.timestamp_ = int64_t{0};
+  _impl_._has_bits_[0] &= ~0x00000001u;
 }
 inline int64_t Telemetry::_internal_timestamp() const {
   return _impl_.timestamp_;
@@ -889,7 +964,7 @@ inline int64_t Telemetry::timestamp() const {
   return _internal_timestamp();
 }
 inline void Telemetry::_internal_set_timestamp(int64_t value) {
-  
+  _impl_._has_bits_[0] |= 0x00000001u;
   _impl_.timestamp_ = value;
 }
 inline void Telemetry::set_timestamp(int64_t value) {
@@ -899,7 +974,7 @@ inline void Telemetry::set_timestamp(int64_t value) {
 
 // optional double nearest_obstacle_distance = 7;
 inline bool Telemetry::_internal_has_nearest_obstacle_distance() const {
-  bool value = (_impl_._has_bits_[0] & 0x00000001u) != 0;
+  bool value = (_impl_._has_bits_[0] & 0x00000002u) != 0;
   return value;
 }
 inline bool Telemetry::has_nearest_obstacle_distance() const {
@@ -907,7 +982,7 @@ inline bool Telemetry::has_nearest_obstacle_distance() const {
 }
 inline void Telemetry::clear_nearest_obstacle_distance() {
   _impl_.nearest_obstacle_distance_ = 0;
-  _impl_._has_bits_[0] &= ~0x00000001u;
+  _impl_._has_bits_[0] &= ~0x00000002u;
 }
 inline double Telemetry::_internal_nearest_obstacle_distance() const {
   return _impl_.nearest_obstacle_distance_;
@@ -917,7 +992,7 @@ inline double Telemetry::nearest_obstacle_distance() const {
   return _internal_nearest_obstacle_distance();
 }
 inline void Telemetry::_internal_set_nearest_obstacle_distance(double value) {
-  _impl_._has_bits_[0] |= 0x00000001u;
+  _impl_._has_bits_[0] |= 0x00000002u;
   _impl_.nearest_obstacle_distance_ = value;
 }
 inline void Telemetry::set_nearest_obstacle_distance(double value) {
@@ -943,6 +1018,74 @@ inline void Telemetry::_internal_set_emergency_stop(bool value) {
 inline void Telemetry::set_emergency_stop(bool value) {
   _internal_set_emergency_stop(value);
   // @@protoc_insertion_point(field_set:robotagent.Telemetry.emergency_stop)
+}
+
+// .robotagent.LocalStopCause local_stop_cause = 9;
+inline void Telemetry::clear_local_stop_cause() {
+  _impl_.local_stop_cause_ = 0;
+}
+inline ::robotagent::LocalStopCause Telemetry::_internal_local_stop_cause() const {
+  return static_cast< ::robotagent::LocalStopCause >(_impl_.local_stop_cause_);
+}
+inline ::robotagent::LocalStopCause Telemetry::local_stop_cause() const {
+  // @@protoc_insertion_point(field_get:robotagent.Telemetry.local_stop_cause)
+  return _internal_local_stop_cause();
+}
+inline void Telemetry::_internal_set_local_stop_cause(::robotagent::LocalStopCause value) {
+  
+  _impl_.local_stop_cause_ = value;
+}
+inline void Telemetry::set_local_stop_cause(::robotagent::LocalStopCause value) {
+  _internal_set_local_stop_cause(value);
+  // @@protoc_insertion_point(field_set:robotagent.Telemetry.local_stop_cause)
+}
+
+// int64 active_command_id = 10;
+inline void Telemetry::clear_active_command_id() {
+  _impl_.active_command_id_ = int64_t{0};
+}
+inline int64_t Telemetry::_internal_active_command_id() const {
+  return _impl_.active_command_id_;
+}
+inline int64_t Telemetry::active_command_id() const {
+  // @@protoc_insertion_point(field_get:robotagent.Telemetry.active_command_id)
+  return _internal_active_command_id();
+}
+inline void Telemetry::_internal_set_active_command_id(int64_t value) {
+  
+  _impl_.active_command_id_ = value;
+}
+inline void Telemetry::set_active_command_id(int64_t value) {
+  _internal_set_active_command_id(value);
+  // @@protoc_insertion_point(field_set:robotagent.Telemetry.active_command_id)
+}
+
+// optional double body_yaw_rad = 11;
+inline bool Telemetry::_internal_has_body_yaw_rad() const {
+  bool value = (_impl_._has_bits_[0] & 0x00000004u) != 0;
+  return value;
+}
+inline bool Telemetry::has_body_yaw_rad() const {
+  return _internal_has_body_yaw_rad();
+}
+inline void Telemetry::clear_body_yaw_rad() {
+  _impl_.body_yaw_rad_ = 0;
+  _impl_._has_bits_[0] &= ~0x00000004u;
+}
+inline double Telemetry::_internal_body_yaw_rad() const {
+  return _impl_.body_yaw_rad_;
+}
+inline double Telemetry::body_yaw_rad() const {
+  // @@protoc_insertion_point(field_get:robotagent.Telemetry.body_yaw_rad)
+  return _internal_body_yaw_rad();
+}
+inline void Telemetry::_internal_set_body_yaw_rad(double value) {
+  _impl_._has_bits_[0] |= 0x00000004u;
+  _impl_.body_yaw_rad_ = value;
+}
+inline void Telemetry::set_body_yaw_rad(double value) {
+  _internal_set_body_yaw_rad(value);
+  // @@protoc_insertion_point(field_set:robotagent.Telemetry.body_yaw_rad)
 }
 
 // -------------------------------------------------------------------
@@ -1167,6 +1310,11 @@ template <> struct is_proto_enum< ::robotagent::CommandType> : ::std::true_type 
 template <>
 inline const EnumDescriptor* GetEnumDescriptor< ::robotagent::CommandType>() {
   return ::robotagent::CommandType_descriptor();
+}
+template <> struct is_proto_enum< ::robotagent::LocalStopCause> : ::std::true_type {};
+template <>
+inline const EnumDescriptor* GetEnumDescriptor< ::robotagent::LocalStopCause>() {
+  return ::robotagent::LocalStopCause_descriptor();
 }
 
 PROTOBUF_NAMESPACE_CLOSE

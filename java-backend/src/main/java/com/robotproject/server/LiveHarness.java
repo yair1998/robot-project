@@ -19,12 +19,27 @@ import com.robotproject.server.routing.WorldObstructionReport;
  * (port 50051, one RobotChannelService) and a scripted injector that reads the live robot state through
  * MissionManager and RobotChannelService.debugVerdict, and injects obstructions at robot-driven moments.
  * A tool, not a test: no assertions of its own. Exit 0 once the mission is at its destination, 2 on timeout.
+ *
+ * Usage: ./gradlew runLiveHarness -Pscenario=NAME, NAME one of
+ *   reroute_before_arrival  an obstruction on B-D 1.5 s after the mission starts: the robot never drives B-D
+ *   retreat_now             an obstruction ahead while the robot drives B-D (verdict CLEAR or SLOW): an urgent retreat
+ *   retreat_path_blocked    the same obstruction once the robot's own local layer holds it on B-D (verdict
+ *                           STOP_PATH_BLOCKED, the simulated sensor's escalation zone): the retreat is delivered at once
+ *   quiet_refresh           repeated, older and unknown reports and clears that must change nothing
+ *   local_block_inferred    no injection: Java's block-confirm window is lowered to 2 s on B-D only, so Java itself turns
+ *                           the robot's PATH_BLOCKED report into an obstruction and retreats (the default 5 s is restored
+ *                           as soon as the retreat is decided)
+ * Verdicts (RobotChannelService.debugVerdict): CLEAR, SLOW, STOP_PROXIMITY, STOP_PATH_BLOCKED, STOP_EMERGENCY.
  */
 public class LiveHarness {
 
     private static final String ROBOT = "robot-1";
     private static final Duration OVERALL_LIMIT = Duration.ofSeconds(150);
     private static final Duration MISSION_WAIT = Duration.ofSeconds(60);
+    private static final Duration LOWERED_BLOCK_CONFIRM = Duration.ofSeconds(2);   // below the ~3.6 s escalation hold
+    private static final Duration DEFAULT_BLOCK_CONFIRM = Duration.ofSeconds(5);   // MissionManager's default
+    private static final String SCENARIOS =
+            "reroute_before_arrival, retreat_now, retreat_path_blocked, quiet_refresh, local_block_inferred";
 
     public static void main(String[] args) throws Exception {
         String scenario = args.length > 0 ? args[0] : "reroute_before_arrival";
@@ -71,17 +86,28 @@ public class LiveHarness {
                 waitFor(() -> onBD(mm, 2.0, 5.0), OVERALL_LIMIT);
                 report(service, mm, WorldObstructionReport.basic("h2", 10.0, 8.1, 1.3));
                 break;
-            case "retreat_held":
-                // Any safety STOP: an agent with local safety reports its proximity hold as emergency_stop, which Java
-                // classifies STOP_EMERGENCY; the old agent's hold produced STOP_PROXIMITY.
-                waitFor(() -> onBD(mm, 4.0, Double.MAX_VALUE) && isSafetyStop(service.debugVerdict(ROBOT)), OVERALL_LIMIT);
+            // Retired: retreat_held ("a retreat is held during ANY safety stop", the pre-A rule). That hold now applies to faults,
+            // unknown causes and Java's proximity STOP only: DispatchDemo D2, D4, D12, D16, D20, D23 and co-simulation S5 cover it.
+            case "retreat_path_blocked":
+                waitFor(() -> onBD(mm, 4.0, Double.MAX_VALUE) && "STOP_PATH_BLOCKED".equals(service.debugVerdict(ROBOT)),
+                        OVERALL_LIMIT);
                 report(service, mm, WorldObstructionReport.basic("h3", 10.0, 8.1, 1.3));
                 break;
             case "quiet_refresh":
                 quietRefresh(service, mm);
                 break;
+            case "local_block_inferred":
+                waitFor(() -> onBD(mm, 2.0, 5.0), OVERALL_LIMIT);             // on B-D, before its escalation zone (y >= 6)
+                mm.setBlockConfirm(LOWERED_BLOCK_CONFIRM);
+                System.out.println("[harness] " + state(service, mm) + ": block-confirm window lowered to "
+                        + LOWERED_BLOCK_CONFIRM.getSeconds() + " s");
+                waitFor(() -> mm.desiredDispatchFor(ROBOT).recovery, OVERALL_LIMIT);   // only Java's own inference starts one here
+                mm.setBlockConfirm(DEFAULT_BLOCK_CONFIRM);
+                System.out.println("[harness] " + state(service, mm) + ": retreat decided - block-confirm window restored to "
+                        + DEFAULT_BLOCK_CONFIRM.getSeconds() + " s");
+                break;
             default:
-                System.out.println("[harness] unknown scenario '" + scenario + "'");
+                System.out.println("[harness] unknown scenario '" + scenario + "'; use one of: " + SCENARIOS);
                 return 2;
         }
 
@@ -123,10 +149,6 @@ public class LiveHarness {
                     break;
             }
         }
-    }
-
-    private static boolean isSafetyStop(String verdict) {
-        return "STOP_PROXIMITY".equals(verdict) || "STOP_EMERGENCY".equals(verdict);
     }
 
     private static boolean onBD(MissionManager mm, double minY, double maxY) {

@@ -12,6 +12,17 @@ import java.util.Set;
 
 public class AStarRouter {
 
+    /** A node waiting to be expanded, with the priority (g + h) it had when it was queued. */
+    private static final class OpenEntry {
+        final String id;
+        final double priority;
+
+        OpenEntry(String id, double priority) {
+            this.id = id;
+            this.priority = priority;
+        }
+    }
+
     public List<GraphNode> findPath(RouteGraph graph, String startId, String goalId) {
 
         GraphNode goal = graph.getNode(goalId);
@@ -23,15 +34,15 @@ public class AStarRouter {
         Map<String, String> cameFrom = new HashMap<>();
         gScore.put(startId, 0.0);
 
-        PriorityQueue<String> open = new PriorityQueue<>(
-                Comparator.comparingDouble(id ->
-                        gScore.getOrDefault(id, Double.POSITIVE_INFINITY)
-                                + graph.getNode(id).distanceTo(goal)));
-        open.add(startId);
+        // The priority is fixed when an entry is inserted. (A comparator that reads the mutable gScore map would change
+        // the order of entries already inside the heap, which a PriorityQueue does not support.)
+        PriorityQueue<OpenEntry> open = new PriorityQueue<>(
+                Comparator.comparingDouble((OpenEntry e) -> e.priority));
+        open.add(new OpenEntry(startId, graph.getNode(startId).distanceTo(goal)));
         Set<String> visited = new HashSet<>();
 
         while (!open.isEmpty()) {
-            String current = open.poll();
+            String current = open.poll().id;
 
             if (current.equals(goalId)) {
                 return reconstructPath(graph, cameFrom, current);
@@ -46,7 +57,8 @@ public class AStarRouter {
                 if (tentativeG < gScore.getOrDefault(edge.getToId(), Double.POSITIVE_INFINITY)) {
                     gScore.put(edge.getToId(), tentativeG);
                     cameFrom.put(edge.getToId(), current);
-                    open.add(edge.getToId());
+                    open.add(new OpenEntry(edge.getToId(),
+                            tentativeG + graph.getNode(edge.getToId()).distanceTo(goal)));
                 }
             }
         }

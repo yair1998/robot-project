@@ -24,7 +24,9 @@ public class MissionManager {
     public static final class Dispatch {
         public final GraphNode target;      // null = nothing to send
         public final long epoch;
-        Dispatch(GraphNode target, long epoch) { this.target = target; this.epoch = epoch; }
+        public final boolean recovery;      // true: the retreat of an active recovery (may pass a path-blocked stop)
+        Dispatch(GraphNode target, long epoch) { this(target, epoch, false); }
+        Dispatch(GraphNode target, long epoch, boolean recovery) { this.target = target; this.epoch = epoch; this.recovery = recovery; }
     }
 
     public interface DispatchListener {
@@ -135,7 +137,7 @@ public class MissionManager {
         lock.lock();
         try {
             GraphNode target = tickLocked(robotId, x, y, destinationNodeId);
-            return new Dispatch(target, epochOf(robotId).get());
+            return new Dispatch(target, epochOf(robotId).get(), target != null && recovering.containsKey(robotId));
         } finally { lock.unlock(); }
     }
 
@@ -214,7 +216,7 @@ public class MissionManager {
             RecoveryState recovery = recovering.get(robotId);
             if (recovery == null || recovery.dispatched) { return null; }
             recovery.dispatched = true;
-            return new Dispatch(recovery.retreatTarget, epochOf(robotId).get());
+            return new Dispatch(recovery.retreatTarget, epochOf(robotId).get(), true);
         } finally { lock.unlock(); }
     }
 
@@ -232,6 +234,17 @@ public class MissionManager {
         finally { lock.unlock(); }
     }
 
+    /** Like takeHeldDispatch, but only when the held dispatch is a recovery retreat; a held forward target stays held. */
+    public Dispatch takeHeldRecoveryDispatch(String robotId) {
+        ReentrantLock lock = lockFor(robotId); lock.lock();
+        try {
+            Dispatch held = heldDispatches.get(robotId);
+            if (held == null || !held.recovery) { return null; }
+            heldDispatches.remove(robotId);
+            return held;
+        } finally { lock.unlock(); }
+    }
+
     public boolean hasHeldDispatch(String robotId) {                    // lock-free
         return heldDispatches.containsKey(robotId);
     }
@@ -245,7 +258,7 @@ public class MissionManager {
 
     public Dispatch desiredDispatchFor(String robotId) {
         ReentrantLock lock = lockFor(robotId); lock.lock();
-        try { return new Dispatch(desiredTargetLocked(robotId), epochOf(robotId).get()); }
+        try { return new Dispatch(desiredTargetLocked(robotId), epochOf(robotId).get(), recovering.containsKey(robotId)); }
         finally { lock.unlock(); }
     }
 
@@ -553,6 +566,18 @@ public class MissionManager {
         return reportWorldObstruction(WorldObstructionReport.basic(eventId, worldX, worldY, obstacleWidthMeters));
     }
 
+    /**
+     * The width a robot can still use past an obstacle of the given width, when the obstacle's centre is
+     * {@code offsetFromAxis} metres from the corridor's axis: the wider of the two gaps between the obstacle and the
+     * corridor walls, that is (corridor - obstacle) / 2 + |offset|. A centred obstacle leaves half of what is left on
+     * each side, not all of it; subtracting the obstacle's width from the corridor's (the former rule) is optimistic
+     * for every obstacle that is not pushed against a wall.
+     */
+    static double freeWidthBesideObstacle(double corridorWidth, double obstacleWidth, double offsetFromAxis) {
+        double wider = (corridorWidth - obstacleWidth) / 2.0 + Math.abs(offsetFromAxis);
+        return Math.max(0.0, Math.min(wider, corridorWidth));
+    }
+
     public ReportOutcome reportWorldObstruction(WorldObstructionReport report) {
         RouteGraph.EdgeProjection projection = graph.findNearestEdge(report.worldX, report.worldY);
         if (projection == null
@@ -579,12 +604,14 @@ public class MissionManager {
             widthAssumed = false;
             assumedWidth = 0.0;
         } else if (edge.isPassableWidthKnown()) {
-            remaining = edge.getPassableWidthMeters() - report.obstacleWidthMeters;
+            remaining = freeWidthBesideObstacle(edge.getPassableWidthMeters(), report.obstacleWidthMeters,
+                    projection.perpendicularDistanceMeters);
             widthAssumed = false;
             assumedWidth = 0.0;
         } else {
             assumedWidth = graph.getAssumedUnknownCorridorWidthMeters();
-            remaining = assumedWidth - report.obstacleWidthMeters;
+            remaining = freeWidthBesideObstacle(assumedWidth, report.obstacleWidthMeters,
+                    projection.perpendicularDistanceMeters);
             widthAssumed = true;
         }
         final double remainingWidth = Math.max(0.0, remaining);
@@ -854,6 +881,113 @@ public class MissionManager {
         }
         if (reactFrom != null) {
             reactToCorridorChange(reactFrom, reactTo);
+        }
+    }
+
+
+    // ------------------------------------------------------------------
+    // Local blockage reported by the robot's own safety layer
+    // ------------------------------------------------------------------
+    private final Map<String, Instant> blockedSince = new ConcurrentHashMap<>();
+    private final Map<String, Boolean> blockWarned = new ConcurrentHashMap<>();
+    private final AtomicLong inferredBlockSeq = new AtomicLong();
+    private volatile Duration blockConfirm = Duration.ofSeconds(5);
+    public void setBlockConfirm(Duration d) { this.blockConfirm = java.util.Objects.requireNonNull(d); }
+
+    /**
+     * The robot's local layer reports that no safe way exists along its CURRENT waypoint (blocked = true only for
+     * telemetry that belongs to the latest waypoint Java sent). Once that has held continuously for blockConfirm, the
+     * blockage is recorded as an obstruction of width 0 just ahead of the robot on its current edge, and the ordinary
+     * master decision (retreat / continue / replan) runs. While a retreat is already active nothing new is inferred: a
+     * persisting block then means the retreat itself cannot be executed, which is reported once and needs an operator.
+     */
+    public void observeLocalBlock(String robotId, double robotX, double robotY, boolean blocked, Double hazardDistance) {
+        updateRobotPosition(robotId, robotX, robotY);
+        if (!blocked) {
+            blockedSince.remove(robotId);
+            blockWarned.remove(robotId);
+            return;
+        }
+        Instant now = graph.now();
+        Instant since = blockedSince.putIfAbsent(robotId, now);
+        if (since == null || Duration.between(since, now).compareTo(blockConfirm) < 0) { return; }
+
+        String fromId; String toId; String eventId; double fraction;
+        ReentrantLock lock = lockFor(robotId); lock.lock();
+        try {
+            RobotMission mission = missions.get(robotId);
+            if (mission == null || mission.status() != RobotMission.Status.EN_ROUTE) { return; }
+            RecoveryState recovery = recovering.get(robotId);
+            if (recovery != null) {
+                if (blockWarned.putIfAbsent(robotId, Boolean.TRUE) == null) {
+                    System.out.println("WARNING: robot " + robotId + " has been locally blocked for more than "
+                            + blockConfirm.getSeconds() + " s on its retreat to " + recovery.retreatTarget.getId()
+                            + " - the retreat cannot be executed safely right now; nothing here overrides local safety, an operator is needed.");
+                }
+                return;
+            }
+            EdgeInProgress inProgress = currentEdges.get(robotId);
+            if (inProgress == null) { return; }
+            GraphNode from = graph.getNode(inProgress.fromId);
+            GraphNode to = graph.getNode(inProgress.toId);
+            if (from == null || to == null) { return; }
+            double length = Math.max(from.distanceTo(to), 1e-6);
+            double progress = mission.progressAlongCurrentEdge(robotX, robotY);
+            double ahead = hazardDistance != null ? Math.max(hazardDistance, 0.3) : 0.5;   // strictly ahead of the robot
+            fraction = Math.min(1.0, progress + ahead / length);
+            if (fraction <= progress) { fraction = Math.min(1.0, progress + 1e-3); }
+            fromId = inProgress.fromId;
+            toId = inProgress.toId;
+            eventId = "blocked:" + robotId + ":" + inferredBlockSeq.incrementAndGet();
+            blockedSince.remove(robotId);
+        } finally { lock.unlock(); }
+
+        System.out.println("Robot " + robotId + " has reported a local blockage for more than " + blockConfirm.getSeconds()
+                + " s - recording obstruction '" + eventId + "' on " + fromId + "->" + toId + " at fraction "
+                + String.format(java.util.Locale.ROOT, "%.3f", fraction) + ".");
+        reportEdgeObstruction(fromId, toId, eventId, 0.0, fraction, ObstructionKind.UNKNOWN, now);   // after the lock (L1)
+    }
+
+    // ------------------------------------------------------------------
+    // Robot pose history, on each robot's OWN clock (advisory: nothing here or in the dispatch path reads it)
+    // ------------------------------------------------------------------
+    private final Map<String, PoseHistory> poseHistories = new ConcurrentHashMap<>();
+
+    /** Records a pose at a robot-clock time (ms) in the robot's current stream epoch. Takes no robot lock; the history's own monitor is a leaf. */
+    public PoseHistory.RecordResult recordPose(String robotId, long robotTimestampMs, double x, double y, Double yawRad) {
+        return poseHistories.computeIfAbsent(robotId, id -> new PoseHistory()).record(robotTimestampMs, x, y, yawRad);
+    }
+
+    /**
+     * Records a pose that arrived on stream {@code streamEpoch} (RobotChannelService numbers its streams): a newer stream
+     * atomically clears the robot's history first, the same stream records, an older stream's message is rejected
+     * (REJECTED_OLDER_EPOCH, counted in the history's stats) and changes nothing. Takes no robot lock (leaf monitor).
+     */
+    public PoseHistory.RecordResult recordPose(String robotId, long streamEpoch, long robotTimestampMs, double x, double y,
+            Double yawRad) {
+        return poseHistories.computeIfAbsent(robotId, id -> new PoseHistory()).record(streamEpoch, robotTimestampMs, x, y, yawRad);
+    }
+
+    /** A consistent copy of the robot's history (epoch, samples, counters); null for a robot that never reported a pose. */
+    public PoseHistory.Snapshot poseHistorySnapshot(String robotId) {
+        PoseHistory history = poseHistories.get(robotId);
+        return history == null ? null : history.snapshot();
+    }
+
+    /** The robot's pose at a robot-clock time (ms); EMPTY for a robot that never reported one. */
+    public PoseHistory.Lookup poseAt(String robotId, long robotTimestampMs) {
+        PoseHistory history = poseHistories.get(robotId);
+        return history == null ? new PoseHistory.Lookup(PoseHistory.Status.EMPTY, null, null, null) : history.poseAt(robotTimestampMs);
+    }
+
+    /**
+     * Drops the robot's samples, keeping its stream epoch. RobotChannelService no longer calls it: a new stream's epoch
+     * clears the history inside the history's own monitor, which also covers late messages and overlapping streams.
+     */
+    public void resetPoseHistory(String robotId) {
+        PoseHistory history = poseHistories.get(robotId);
+        if (history != null) {
+            history.clear();
         }
     }
 

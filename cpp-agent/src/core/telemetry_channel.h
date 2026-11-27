@@ -12,9 +12,10 @@
 
 namespace robot {
 
-// What one control tick tells Java (and the tests). Maps onto the EXISTING Telemetry fields only.
+// What one control tick tells Java (and the tests). Maps onto the Telemetry message (proto/robot_channel.proto).
 struct TelemetrySnapshot {
     uint64_t seq = 0;                         // control tick number
+    int64_t timestamp_ms = 0;                 // the robot's monotonic clock (ms, arbitrary epoch) at the instant position and body_yaw_rad refer to
     Point position;
     double measured_speed_mps = 0.0;          // actual displacement / dt - never the commanded speed
     std::optional<double> nearest_obstacle_m; // fused conservative nearest valid distance; absent when none
@@ -22,6 +23,9 @@ struct TelemetrySnapshot {
     double battery = 90.0;
     NavState nav_state = NavState::IDLE_NO_TARGET;
     SafetyStatus safety_status = SafetyStatus::NORMAL;
+    LocalStopCause local_stop_cause = LocalStopCause::NONE;
+    int64_t active_command_id = 0;
+    std::optional<double> body_yaw_rad;       // physical body orientation in W from the motion backend; absent = unknown
 };
 
 // Hand-over from the control thread (publish) to the telemetry writer thread (waitNewer), latest wins: if a Write()

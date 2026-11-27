@@ -61,6 +61,12 @@ void LocalSafetyController::tryRelease(const SafetyInputs& in, const std::option
         release_count_ = 0;
         return;
     }
+    // Only a new measurement of the AHEAD free-space evidence counts (N2): a frame from a source that does not contribute
+    // to AHEAD (another sector, a hazard-only list, a STALE veto-only source) never advances the count, and two
+    // contributing sources with new frames in one tick count once.
+    if (!ahead.new_evidence) {
+        return;   // the same evidence as an earlier tick: it neither counts again nor resets what was already counted
+    }
     if (release_count_ == 0) {
         release_since_ = in.now;
     }
@@ -109,6 +115,9 @@ SafetyOutput LocalSafetyController::review(const SafetyInputs& in) {
         out.speed_mps = 0.0;
         out.status = SafetyStatus::LOCAL_STOP_LATCHED;
         out.local_stop_active = true;
+        // Derived from the CURRENT inputs, not from how the latch began: a fault that is active now cannot be cleared by a waypoint.
+        bool systemFault = permanent_ || in.stream_broken || p.emergency || !p.required_valid;
+        out.stop_cause = systemFault ? LocalStopCause::SYSTEM_FAULT : LocalStopCause::PATH_BLOCKED;
         out.reason = latch_reason_;
         return out;
     }
@@ -126,6 +135,7 @@ SafetyOutput LocalSafetyController::review(const SafetyInputs& in) {
         out.speed_mps = 0.0;
         out.status = SafetyStatus::TEMPORARY_BLOCK;
         out.local_stop_active = true;
+        out.stop_cause = LocalStopCause::PATH_BLOCKED;
         out.reason = nav.reason;
         return out;
     }
@@ -133,6 +143,7 @@ SafetyOutput LocalSafetyController::review(const SafetyInputs& in) {
         out.speed_mps = 0.0;
         out.status = SafetyStatus::TEMPORARY_BLOCK;
         out.local_stop_active = true;
+        out.stop_cause = LocalStopCause::PATH_BLOCKED;
         out.reason = "verified free distance " + fmt(limitDistance) + " m along "
                      + (nav.motion_sector == Sector::AHEAD ? std::string("AHEAD")
                                                            : std::string("AHEAD and ") + toString(nav.motion_sector))

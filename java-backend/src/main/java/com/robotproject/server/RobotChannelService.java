@@ -2,6 +2,7 @@ package com.robotproject.server;
 
 import com.robotproject.robotagent.Command;
 import com.robotproject.robotagent.CommandType;
+import com.robotproject.robotagent.LocalStopCause;
 import com.robotproject.robotagent.RobotChannelGrpc;
 import com.robotproject.robotagent.Telemetry;
 
@@ -18,12 +19,13 @@ import com.robotproject.server.routing.AStarRouter;
 import com.robotproject.server.routing.GraphNode;
 import com.robotproject.server.routing.MapLoader;
 import com.robotproject.server.routing.MissionManager;
+import com.robotproject.server.routing.PoseHistory;
 
 public class RobotChannelService
         extends RobotChannelGrpc.RobotChannelImplBase {
 
     /** The safety chain's verdict for one telemetry message - the single source for both the command and the dispatch gate. */
-    enum SafetyVerdict { CLEAR, SLOW, STOP_PROXIMITY, STOP_EMERGENCY }
+    enum SafetyVerdict { CLEAR, SLOW, STOP_PROXIMITY, STOP_PATH_BLOCKED, STOP_EMERGENCY }
 
     private static final double SLOW_SPEED = 1.0;
     /** The commanded speed in the CLEAR band. Never taken from telemetry: a measured speed sent back as the commanded
@@ -35,6 +37,11 @@ public class RobotChannelService
             loadMissionGraph(), new AStarRouter());
 
     private final Map<String, RobotConnection> connections = new ConcurrentHashMap<>();
+
+    private final AtomicLong telemetryWithoutTimestamp = new AtomicLong();
+
+    /** Numbers the telemetry streams in creation order: a robot's pose history keeps the samples of its newest stream. */
+    private final AtomicLong streamEpochs = new AtomicLong();
 
     private volatile Runnable beforeRoutingSendHook;
 
@@ -48,6 +55,7 @@ public class RobotChannelService
         final AtomicLong nextCommandId = new AtomicLong(1L);
         volatile SafetyVerdict verdict = SafetyVerdict.CLEAR;
         volatile Instant lastTelemetryAt;
+        volatile long lastRoutingCommandId;   // the id of the latest REROUTE written on this stream (0 = none yet)
         volatile Instant heldSince;
         volatile boolean heldWarningLogged;
 
@@ -75,9 +83,14 @@ public class RobotChannelService
         return c == null ? "NO_CONNECTION" : c.verdict.name();
     }
 
+    /** How many telemetry messages carried no robot timestamp, so that their pose was not recorded (all streams). */
+    public long debugTelemetryWithoutTimestamp() { return telemetryWithoutTimestamp.get(); }
+
     static SafetyVerdict evaluateSafety(Telemetry t) {
         if (t.getEmergencyStop()) {
-            return SafetyVerdict.STOP_EMERGENCY;
+            // A local stop whose cause a waypoint can change is not an emergency; an unspecified cause is treated as one.
+            return t.getLocalStopCause() == LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED
+                    ? SafetyVerdict.STOP_PATH_BLOCKED : SafetyVerdict.STOP_EMERGENCY;
         }
         if (t.hasNearestObstacleDistance() && t.getNearestObstacleDistance() < 1.0) {
             return SafetyVerdict.STOP_PROXIMITY;
@@ -90,6 +103,15 @@ public class RobotChannelService
 
     private static boolean verdictAllowsRouting(SafetyVerdict v) {
         return v == SafetyVerdict.CLEAR || v == SafetyVerdict.SLOW;
+    }
+
+    /**
+     * A recovery retreat is delivered when routing would be, and also while the robot reports that its own stop is
+     * a blocked path. A system fault / emergency, and Java's own proximity STOP, still hold it. Delivery is never
+     * authorization to move: local safety keeps the final word.
+     */
+    private static boolean verdictAllowsRecovery(SafetyVerdict v) {
+        return verdictAllowsRouting(v) || v == SafetyVerdict.STOP_PATH_BLOCKED;
     }
 
     /**
@@ -152,9 +174,9 @@ public class RobotChannelService
     }
 
     private void deliver(String robotId, RobotConnection c, MissionManager.Dispatch d, String origin) {
-        if (c == null || !gateAllows(c)) {                          // no connection, stale telemetry, or a STOP verdict
+        if (c == null || !gateAllows(c, d)) {                       // no connection, stale telemetry, or a STOP verdict
             String reason = c == null ? "no connection"
-                    : !verdictAllowsRouting(c.verdict) ? "safety " + c.verdict
+                    : !(d.recovery ? verdictAllowsRecovery(c.verdict) : verdictAllowsRouting(c.verdict)) ? "safety " + c.verdict
                     : "stale telemetry";
             hold(robotId, c, d, reason);                            // NOT under the connection lock (L2)
             return;
@@ -163,8 +185,8 @@ public class RobotChannelService
     }
 
     /** Verdict CLEAR or SLOW and telemetry not older than the position max age. */
-    private boolean gateAllows(RobotConnection c) {
-        return verdictAllowsRouting(c.verdict) && telemetryFresh(c);
+    private boolean gateAllows(RobotConnection c, MissionManager.Dispatch d) {
+        return (d.recovery ? verdictAllowsRecovery(c.verdict) : verdictAllowsRouting(c.verdict)) && telemetryFresh(c);
     }
 
     private boolean telemetryFresh(RobotConnection c) {
@@ -210,6 +232,7 @@ public class RobotChannelService
                     .build();
             System.out.println("Sending command: " + command.getType() + ", id=" + command.getCommandId());
             c.responseObserver.onNext(command);
+            c.lastRoutingCommandId = command.getCommandId();
             System.out.println("Dispatch (" + origin + "): " + robotId + " REROUTE -> " + coords(d.target)
                     + " id=" + command.getCommandId() + " speed=" + speed);
             c.heldSince = null;
@@ -257,6 +280,7 @@ public class RobotChannelService
             final StreamObserver<Command> responseObserver) {
 
         System.out.println("Robot connected");
+        final long streamEpoch = streamEpochs.incrementAndGet();
 
         return new StreamObserver<Telemetry>() {
 
@@ -266,6 +290,34 @@ public class RobotChannelService
 
             private volatile String thisRobotId;
             private volatile RobotConnection thisConnection;
+            private boolean missingTimestampLogged;
+            private boolean olderStreamLogged;
+
+            /**
+             * The pose at the robot's own timestamp (ms), tagged with this stream's epoch. Absent = unknown: not recorded,
+             * counted, logged once per stream. Present = recorded whatever the value (0 and negative are valid instants of
+             * an arbitrary epoch; the history only needs order and differences). Never compared with Java's clock.
+             */
+            private void recordPose(Telemetry telemetry, String robotId, double x, double y) {
+                if (!telemetry.hasTimestamp()) {
+                    telemetryWithoutTimestamp.incrementAndGet();
+                    if (!missingTimestampLogged) {
+                        missingTimestampLogged = true;
+                        System.out.println("Pose not recorded: telemetry from " + robotId
+                                + " carries no robot timestamp (logged once per stream).");
+                    }
+                    return;
+                }
+                Double yaw = telemetry.hasBodyYawRad() && Double.isFinite(telemetry.getBodyYawRad())
+                        ? PoseHistory.normalizeAngle(telemetry.getBodyYawRad()) : null;
+                // a non-finite x / y is rejected and counted there
+                PoseHistory.RecordResult result = missionManager.recordPose(robotId, streamEpoch, telemetry.getTimestamp(), x, y, yaw);
+                if (result == PoseHistory.RecordResult.REJECTED_OLDER_EPOCH && !olderStreamLogged) {
+                    olderStreamLogged = true;
+                    System.out.println("Pose not recorded: telemetry from " + robotId + " on stream " + streamEpoch
+                            + " is older than the robot's newest stream (logged once per stream).");
+                }
+            }
 
             @Override
             public void onNext(Telemetry telemetry) {
@@ -313,6 +365,12 @@ public class RobotChannelService
                     );
                 }
 
+                // a2. The robot's pose history, on the ROBOT's clock, before anything below reads this message. A newer
+                // stream (a greater epoch) is a new epoch of the robot's clock: the history clears itself when that stream's
+                // first sample arrives, and a late message of an older stream is rejected. Advisory: no decision reads it,
+                // and Java's own receipt time (lastTelemetryAt) stays the liveness signal.
+                recordPose(telemetry, robotId, x, y);
+
                 // b. The mission layer ticks in EVERY branch, not only CLEAR.
                 // "E" is a stand-in for real per-robot mission assignment, which
                 // doesn't exist yet - the caller (here) decides the destination,
@@ -324,6 +382,13 @@ public class RobotChannelService
                 if (telemetry.hasNearestObstacleDistance()) {
                     missionManager.observeProximity(robotId, x, y, telemetry.getNearestObstacleDistance());
                 }
+
+                // c2. The robot's own report that its local layer cannot find a safe way along the current waypoint.
+                boolean pathBlocked = telemetry.getEmergencyStop()
+                        && telemetry.getLocalStopCause() == LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED
+                        && telemetry.getActiveCommandId() == connection.lastRoutingCommandId;   // evidence about the latest waypoint only
+                missionManager.observeLocalBlock(robotId, x, y, pathBlocked,
+                        telemetry.hasNearestObstacleDistance() ? telemetry.getNearestObstacleDistance() : null);
 
                 // d. What to deliver this tick.
                 MissionManager.Dispatch toDeliver = null;
@@ -344,14 +409,27 @@ public class RobotChannelService
                         toDeliver = held;
                         origin = "released";
                     }
+                } else if (verdictAllowsRecovery(verdict)) {
+                    MissionManager.Dispatch held = missionManager.takeHeldRecoveryDispatch(robotId);
+                    if (held != null) {
+                        toDeliver = held;
+                        origin = "released";
+                    }
                 }
 
                 // e./f. Build and send.
-                if (verdict == SafetyVerdict.STOP_EMERGENCY || verdict == SafetyVerdict.STOP_PROXIMITY) {
-                    if (toDeliver != null) {
-                        hold(robotId, connection, toDeliver, "safety " + verdict);
+                if (verdict == SafetyVerdict.STOP_EMERGENCY || verdict == SafetyVerdict.STOP_PROXIMITY
+                        || verdict == SafetyVerdict.STOP_PATH_BLOCKED) {
+                    if (toDeliver != null && toDeliver.recovery && verdictAllowsRecovery(verdict)) {
+                        sendRouting(robotId, connection, toDeliver, origin);      // the retreat; its own checks are the robot's
+                    } else {
+                        if (toDeliver != null) {
+                            hold(robotId, connection, toDeliver, "safety " + verdict);
+                        }
+                        if (verdict != SafetyVerdict.STOP_PATH_BLOCKED) {        // already held by its local layer: no STOP to re-arm
+                            sendPlain(connection, robotId, CommandType.COMMAND_TYPE_STOP, 0.0);   // a STOP never carries a target
+                        }
                     }
-                    sendPlain(connection, robotId, CommandType.COMMAND_TYPE_STOP, 0.0);   // a STOP never carries a target
                 } else if (toDeliver != null) {
                     Runnable hook = beforeRoutingSendHook;
                     if (hook != null) {

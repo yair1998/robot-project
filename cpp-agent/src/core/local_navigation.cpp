@@ -124,7 +124,11 @@ NavDecision LocalNavigationController::decide(const NavInputs& in) {
                              && *ahead.free_m >= stoppingDistance(stopping_, speed);
 
     if (state_ == NavState::LOCAL_AVOIDANCE) {
-        clear_count_ = aheadVerifiedFree ? clear_count_ + 1 : 0;
+        if (!aheadVerifiedFree) {
+            clear_count_ = 0;
+        } else if (ahead.new_evidence) {
+            ++clear_count_;   // distinct measurements of the AHEAD evidence (N2), not control ticks or unrelated frames
+        }
         if (clear_count_ < config_.reconverge_clear_observations) {
             if (secondsBetween(avoidance_started_at_, in.now) > config_.max_avoidance_duration_s) {
                 avoidance_used_up_ = true;

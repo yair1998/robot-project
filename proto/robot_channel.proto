@@ -24,13 +24,31 @@ message Telemetry {
   double position_y = 3;
   double speed = 4;
   double battery = 5;
-  int64 timestamp = 6;
+  // The robot's monotonic clock in milliseconds at the instant that position_x/position_y and body_yaw_rad refer to
+  // (arbitrary epoch, valid within one robot process). Use it for ordering and age only; never compare it with another
+  // machine's or process's clock. ZERO IS A VALID INSTANT (a clock may start at 0); absent = unknown. Explicit presence,
+  // same number and type as before: an older reader parses an explicit 0 as 0, and an older sender's omitted 0 reads
+  // as absent.
+  optional int64 timestamp = 6;
 
-  // May be absent when no valid proximity reading is available.
+  // Distance in metres to the hazard that governs the robot's motion. Absent when no hazard is detected or no valid
+  // reading is available. A verified free range is not an obstacle and is never reported here.
   optional double nearest_obstacle_distance = 7;
 
   // C++ computes and explicitly sets this on every telemetry message.
   bool emergency_stop = 8;
+
+  // Why emergency_stop is true; meaningful only then. Left unset (UNSPECIFIED) when emergency_stop is false, and by an
+  // older agent. Readers must treat UNSPECIFIED like SYSTEM_FAULT.
+  LocalStopCause local_stop_cause = 9;
+
+  // command_id of the latest REROUTE carrying a waypoint that the robot has taken over; 0 = none yet. Lets the
+  // backend tell a report about the current waypoint from a stale report about an earlier one.
+  int64 active_command_id = 10;
+
+  // Physical body orientation in the world frame at `timestamp`: radians, counter-clockwise positive, 0 = +x, in
+  // (-pi, pi]. Absent = unknown (the motion backend does not know it), never 0 by default. Not the commanded heading.
+  optional double body_yaw_rad = 11;
 }
 
 // Sent from the backend (Java) to the robot (C++).
@@ -51,4 +69,11 @@ enum CommandType {
   COMMAND_TYPE_STOP = 3;
   COMMAND_TYPE_RESUME = 4;
   COMMAND_TYPE_REROUTE = 5;
+}
+
+// Why the robot's own safety layer is holding it still.
+enum LocalStopCause {
+  LOCAL_STOP_CAUSE_UNSPECIFIED = 0;   // old agent or unknown: treated as SYSTEM_FAULT
+  LOCAL_STOP_CAUSE_PATH_BLOCKED = 1;  // no verified safe way along the current waypoint; a new waypoint may change it
+  LOCAL_STOP_CAUSE_SYSTEM_FAULT = 2;  // sensor, stream or hardware fault; no waypoint can clear it
 }

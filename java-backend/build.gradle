@@ -101,6 +101,20 @@ tasks.register('runDispatchDemo', JavaExec) {
     mainClass = 'com.robotproject.server.routing.DispatchDemo'
 }
 
+tasks.register('runHygieneDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs the hygiene demo (HygieneDemo.main) as a one-off.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.robotproject.server.routing.HygieneDemo'
+}
+
+tasks.register('runPoseHistoryDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs the pose history demo (PoseHistoryDemo.main) as a one-off.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.robotproject.server.routing.PoseHistoryDemo'
+}
+
 tasks.register('runLiveHarness', JavaExec) {
     group = 'application'
     description = 'Runs the real gRPC server with a scripted obstruction injector: -Pscenario=<name> (default reroute_before_arrival).'

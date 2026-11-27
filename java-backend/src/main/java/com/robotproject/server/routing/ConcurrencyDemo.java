@@ -145,6 +145,35 @@ public class ConcurrencyDemo {
                         + String.format("%.2f", globalMaxUrgentDurationNanos / 1_000_000.0) + "ms)",
                 globalMaxUrgentDurationNanos < STARVATION_LIMIT_NANOS);
 
+        // ===== Pose history (robot timestamps) =====
+        // Every message carries its robot's next timestamp. Rejections are legal and not asserted here; what is asserted
+        // is what was stored: found by exact lookups over the robot's [oldest, newest] window, the samples are strictly
+        // increasing, within capacity, and never newer than the last timestamp that robot drew.
+        System.out.println();
+        System.out.println("--- pose history ---");
+        MissionManager mm = service.getMissionManager();
+        for (RobotHarness h : harnesses) {
+            long lastDrawn = h.robotClockMs.get();
+            PoseHistory.Lookup window = mm.poseAt(h.robotId, lastDrawn);
+            int stored = 0;
+            long previous = Long.MIN_VALUE;
+            boolean increasing = true;
+            if (window.oldestMs != null && window.newestMs != null) {
+                for (long t = window.oldestMs; t <= window.newestMs; t++) {
+                    PoseHistory.Lookup l = mm.poseAt(h.robotId, t);
+                    if (l.status == PoseHistory.Status.OK_EXACT) {
+                        stored++;
+                        increasing &= l.pose.timestampMs > previous;
+                        previous = l.pose.timestampMs;
+                    }
+                }
+            }
+            check(h.robotId + ": its pose history holds " + stored + " samples (capacity " + PoseHistory.DEFAULT_CAPACITY
+                            + "), strictly increasing, newest " + window.newestMs + " <= last drawn timestamp " + lastDrawn,
+                    stored > 0 && stored <= PoseHistory.DEFAULT_CAPACITY && increasing
+                            && window.newestMs != null && window.newestMs <= lastDrawn);
+        }
+
         System.out.println();
         System.out.println("=== FINAL SUMMARY ===");
         System.out.println(passCount + " passed, " + failCount + " failed");
@@ -201,6 +230,9 @@ public class ConcurrencyDemo {
         final AtomicLong normalThreadStartNanos = new AtomicLong();
         final AtomicLong normalThreadEndNanos = new AtomicLong();
 
+        // This robot's clock (ms): every telemetry message draws a strictly greater timestamp when it is built.
+        final AtomicLong robotClockMs = new AtomicLong(0);
+
         volatile int burstCallsCompletedWithoutThrow = 0;
         volatile boolean burstDeliveredNoNewCommands = false;
 
@@ -254,18 +286,17 @@ public class ConcurrencyDemo {
                     .setPositionY(0.0)
                     .setSpeed(1.0)
                     .setBattery(90.0)
-                    .setTimestamp(1)
+                    .setTimestamp(robotClockMs.incrementAndGet())
                     .setEmergencyStop(false)
                     .build();
         }
 
         private void runNormalLoop() {
             normalThreadStartNanos.set(System.nanoTime());
-            Telemetry telemetry = freshTelemetry();
             long deadline = System.currentTimeMillis() + RACE_DURATION_MS;
             while (System.currentTimeMillis() < deadline) {
                 try {
-                    telemetryObserver.onNext(telemetry);
+                    telemetryObserver.onNext(freshTelemetry());
                     normalCallCount.incrementAndGet();
                 } catch (Throwable t) {
                     escapedExceptions.add(t);

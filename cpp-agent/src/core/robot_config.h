@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "perception_types.h"
+#include "pose_history.h"
 #include "stopping_model.h"
 
 namespace robot {
@@ -31,14 +32,29 @@ struct PerceptionConfig {
     double ahead_half_angle_deg = 4.0;          // headings within +-this of the reference heading are AHEAD
     double min_confidence_for_free = 0.7;       // a FREE report below this confidence never verifies free space
     double max_required_age_s = 0.5;            // a required source older than this counts as STALE
+    double age_compensation_speed_mps = 1.0;    // an observation of age a is as uncertain as a * this more metres (>= cruise speed)
+};
+
+// How a perception message's capture time is tied to the robot clock (clock_mapper.h). Chosen by configuration, never
+// guessed per message.
+enum class PerceptionTimeMode {
+    SHARED_CLOCK,   // the sender stamps the capture in the robot's own monotonic clock domain: the primary path
+    RELATIVE_AGE    // the sender states the age at send time; the fallback when no clock is shared
 };
 
 struct PythonAdapterConfig {
     std::string source_id = "python-perception";
     std::string expected_robot_id = "robot-1";
     uint32_t schema_version = 1;
-    double stale_after_s = 0.5;                 // observation age (receive age + sender age) above this: STALE
+    double stale_after_s = 0.5;                 // conservative observation age above this: STALE
     double unavailable_after_s = 2.0;           // above this, or nothing received: UNAVAILABLE
+    // Time association; every number is an UNCALIBRATED placeholder. The defaults keep today's behaviour (no receiver yet).
+    PerceptionTimeMode time_mode = PerceptionTimeMode::RELATIVE_AGE;
+    std::string shared_clock_domain = "linux-clock-monotonic";   // SHARED_CLOCK: the only accepted clock_domain
+    double min_capture_uncertainty_s = 0.0;     // floor on the sender's stated capture uncertainty
+    double max_future_s = 0.005;                // SHARED_CLOCK: a capture later than receipt + this is rejected
+    double assumed_max_transport_latency_s = 0.0;   // RELATIVE_AGE: longest accepted send-to-receive delay. 0 = in-process
+                                                    // injection only; the Python-phase receiver MUST set it > 0
 };
 
 struct NavConfig {
@@ -65,6 +81,7 @@ struct SafetyConfig {
 struct MotionConfig {
     double max_accel_mps2 = 0.0;                // 0 = unlimited (today's behaviour)
     double max_decel_mps2 = 0.0;                // 0 = unlimited: an instant stop, as today
+    double body_yaw_rad = 0.0;                  // the simulated base's fixed body orientation (it translates without rotating)
 };
 
 struct RobotConfig {
@@ -78,6 +95,7 @@ struct RobotConfig {
     NavConfig nav;
     SafetyConfig safety;
     MotionConfig motion;
+    PoseHistoryConfig pose_history;             // timestamped pose history (pose_history.h); uncalibrated placeholders
 };
 
 }  // namespace robot

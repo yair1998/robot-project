@@ -25,7 +25,7 @@ struct SourceStatus {
     std::string id;
     SourceRole role = SourceRole::SUPPLEMENTARY;
     Validity validity = Validity::UNAVAILABLE;
-    double age_s = 0.0;
+    double age_s = 0.0;               // conservative: (now - acquired_at) + the observation's time uncertainty
     std::string detail;
 };
 
@@ -33,6 +33,11 @@ struct FusedSector {
     SectorState state = SectorState::UNKNOWN;
     std::optional<double> hazard_m;   // conservative (range - uncertainty), minimum over valid sources
     std::optional<double> free_m;     // conservative verified-free distance, never beyond hazard_m
+    // Independent acquisition counting (N2): true when at least one VALID source that CONTRIBUTES free-space evidence to
+    // THIS sector (confident, a free range, not UNKNOWN - the condition that feeds free_m) delivered a measurement it had
+    // not delivered before. A frame from a source that contributes nothing here (another sector, a hazard-only list, a STALE
+    // veto-only source) never sets it; two contributing sources with new frames in one update set it once.
+    bool new_evidence = false;
 };
 
 struct LocalPerceptionState {
@@ -60,6 +65,8 @@ public:
 private:
     PerceptionConfig config_;
     std::vector<PerceptionSource> sources_;
+    std::vector<SteadyTime> last_acquired_;   // per source: the acquisition time already reported as new
+    std::vector<bool> seen_;
 };
 
 }  // namespace robot

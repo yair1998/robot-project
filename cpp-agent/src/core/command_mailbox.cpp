@@ -39,6 +39,7 @@ bool CommandMailbox::post(const JavaCommand& command) {
             pending_.java_stop = false;
             if (command.waypoint) {
                 pending_.new_waypoint = command.waypoint;
+                pending_.new_waypoint_command_id = command.id;
             }
             if (command.target_speed > 0.0) {
                 pending_.requested_speed = command.target_speed;

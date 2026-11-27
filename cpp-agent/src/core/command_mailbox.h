@@ -35,6 +35,7 @@ struct JavaCommand {
 struct JavaDirectives {
     int commands = 0;
     std::optional<Point> new_waypoint;      // latest waypoint wins
+    std::optional<int64_t> new_waypoint_command_id;   // the id of the command that carried it
     std::optional<bool> java_stop;          // state after the last STOP / non-STOP command
     std::optional<double> requested_speed;  // latest valid (> 0) speed from CONTINUE / RESUME / REROUTE
     std::optional<bool> slow_down;          // SLOW_DOWN -> true; CONTINUE / RESUME -> false

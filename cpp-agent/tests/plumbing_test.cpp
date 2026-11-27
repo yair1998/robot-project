@@ -24,13 +24,21 @@ namespace {
 
 constexpr double kEpsilon = 1e-6;
 
+// RobotChannelService.CRUISE_SPEED: the commanded speed in the CLEAR band, never the telemetry's speed (cb8b017).
+constexpr double kJavaCruiseSpeed = 1.0;
+
+// Node B of maps/mission_map.json: the first waypoint of robot-1's mission A -> E.
+constexpr double kFirstWaypointX = 10.0;
+constexpr double kFirstWaypointY = 0.0;
+
 bool approx_equal(double a, double b) {
     return std::fabs(a - b) < kEpsilon;
 }
 
 // One telemetry variation and the Command the server is expected to
-// reply with. Case 5 exercises the Waypoint/REROUTE plumbing path via
-// position_x == 2.0.
+// reply with. Case 1 exercises the Waypoint/REROUTE plumbing path: the
+// first telemetry of robot-1 on a stream starts its mission (A -> E), and
+// the server answers it with the mission's first REROUTE.
 struct TestCase {
     std::string description;
 
@@ -130,10 +138,10 @@ int main() {
     );
 
     const std::vector<TestCase> cases = {
-        // 1: clear path -> CONTINUE at cruising speed
-        {"case 1: clear path (distance=8.0)",
+        // 1: first telemetry of the stream -> the mission's first REROUTE, a Waypoint at the cruise speed
+        {"case 1: first telemetry, clear path (distance=8.0) -> mission REROUTE with a waypoint",
          0.0, 8.0, false,
-         robotagent::COMMAND_TYPE_CONTINUE, 3.5, false, 0.0, 0.0},
+         robotagent::COMMAND_TYPE_REROUTE, kJavaCruiseSpeed, true, kFirstWaypointX, kFirstWaypointY},
 
         // 2: obstacle in slow-down band -> SLOW_DOWN
         {"case 2: obstacle at 2.0",
@@ -150,10 +158,10 @@ int main() {
          0.0, 8.0, true,
          robotagent::COMMAND_TYPE_STOP, 0.0, false, 0.0, 0.0},
 
-        // 5: Waypoint plumbing check via position_x == 2.0 test hook -> REROUTE
-        {"case 5: waypoint plumbing (position_x=2.0)",
-         2.0, 8.0, false,
-         robotagent::COMMAND_TYPE_REROUTE, 0.0, true, 12.0, 8.0},
+        // 5: clear path again, mission already dispatched -> CONTINUE at the cruise speed
+        {"case 5: clear path (distance=8.0) -> CONTINUE at the cruise speed",
+         0.0, 8.0, false,
+         robotagent::COMMAND_TYPE_CONTINUE, kJavaCruiseSpeed, false, 0.0, 0.0},
     };
 
     int passed_count = 0;
@@ -180,7 +188,8 @@ int main() {
         telemetry.set_position_y(0.0);
         telemetry.set_speed(3.5);
         telemetry.set_battery(90.0);
-        telemetry.set_timestamp(1);
+        // The robot's monotonic clock in ms, strictly increasing like a 5 Hz agent's.
+        telemetry.set_timestamp(static_cast<int64_t>(i + 1) * 200);
         telemetry.set_nearest_obstacle_distance(
             test_case.nearest_obstacle_distance
         );

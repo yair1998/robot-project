@@ -66,8 +66,19 @@ add_executable(local-nav-tests tests/local_nav_test.cpp)
 target_compile_options(local-nav-tests PRIVATE -Wall -Wextra)
 target_link_libraries(local-nav-tests PRIVATE robot_core)
 
+# Hermetic wire-format tests of the generated message code: protobuf only - no gRPC channel, no server, no network.
+# Non-zero exit code on any failure. The warning flags apply to the test source only, not to the generated code.
+add_executable(wire-tests
+    tests/wire_test.cpp
+    generated/robot_channel.pb.cc
+)
+target_include_directories(wire-tests PRIVATE generated)
+set_source_files_properties(tests/wire_test.cpp PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+target_link_libraries(wire-tests PRIVATE protobuf::libprotobuf)
+
 enable_testing()
 add_test(NAME local_nav_tests COMMAND local-nav-tests)
+add_test(NAME wire_tests COMMAND wire-tests)
 
 # The same tests under ThreadSanitizer, with the core compiled in instrumented:  cmake -DROBOT_TSAN=ON ...
 option(ROBOT_TSAN "Also build local-nav-tests-tsan (ThreadSanitizer)" OFF)

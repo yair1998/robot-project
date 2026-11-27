@@ -548,7 +548,8 @@ public class ObstructionLifecycleDemo {
         ObstructionView v = view(xy, "f1");
         check("STALE at birth (got " + (v == null ? "no view" : v.state) + ")",
                 v != null && v.state == ExpiryPolicy.State.STALE);
-        checkNear("remaining width 0.4", v == null ? Double.NaN : v.remainingWidthMeters, 0.4);
+        checkNear("remaining width 0.2 (a 0.8 m obstacle on the axis of a 1.2 m corridor leaves (1.2 - 0.8) / 2 on each side)",
+                v == null ? Double.NaN : v.remainingWidthMeters, 0.2);
         checkNear("existence probability 0.75", v == null ? Double.NaN : v.existenceProbability, 0.75);
         checkNear("cap 1.0", cap(xy), 1.0);
         checkNear("penalty 15.0", penalty(xy), 15.0);
@@ -592,7 +593,7 @@ public class ObstructionLifecycleDemo {
         before = fullLog.size();
         mmb.reportWorldObstruction(WorldObstructionReport.basic("u2", 5.0, 0.0, 0.2));
         check("(b) log contains \"assuming\"", newSegment(before).contains("assuming"));
-        checkNear("(b) cap(X->Y) 1.0 (remaining 1.3)", cap(gb.getEdge("X", "Y")), 1.0);
+        checkNear("(b) cap(X->Y) 1/6 (remaining 0.65 = (1.5 - 0.2) / 2 on each side of a centred 0.2 m obstacle)", cap(gb.getEdge("X", "Y")), 1.0 / 6.0);
 
         RouteGraph gc = g1();
         gc.setAssumedUnknownCorridorWidthMeters(3.0);

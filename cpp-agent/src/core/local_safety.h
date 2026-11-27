@@ -30,6 +30,22 @@ inline const char* toString(SafetyStatus s) {
     return "?";
 }
 
+// Why the local layer holds the robot, as far as a different waypoint could change it (reported to Java).
+enum class LocalStopCause {
+    NONE,
+    PATH_BLOCKED,   // no verified safe way along the current waypoint: a new waypoint (or the obstacle leaving) can clear it
+    SYSTEM_FAULT    // hardware emergency input, required perception invalid or lost, Java stream broken: no waypoint can help
+};
+
+inline const char* toString(LocalStopCause c) {
+    switch (c) {
+        case LocalStopCause::NONE: return "NONE";
+        case LocalStopCause::PATH_BLOCKED: return "PATH_BLOCKED";
+        case LocalStopCause::SYSTEM_FAULT: return "SYSTEM_FAULT";
+    }
+    return "?";
+}
+
 struct SafetyInputs {
     const NavDecision* nav = nullptr;
     const LocalPerceptionState* perception = nullptr;
@@ -47,6 +63,7 @@ struct SafetyOutput {
     double heading_rad = 0.0;
     SafetyStatus status = SafetyStatus::NORMAL;
     bool local_stop_active = false;       // reported to Java as Telemetry.emergency_stop
+    LocalStopCause stop_cause = LocalStopCause::NONE;   // meaningful only while local_stop_active
     std::optional<double> hazard_m;       // the hazard that governs the motion direction (AHEAD and motion sector)
     double d_stop_m = 0.0;                // d_stop at the measured speed
     std::string reason;

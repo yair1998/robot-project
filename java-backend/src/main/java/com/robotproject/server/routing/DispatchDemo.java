@@ -2,6 +2,7 @@ package com.robotproject.server.routing;
 
 import com.robotproject.robotagent.Command;
 import com.robotproject.robotagent.CommandType;
+import com.robotproject.robotagent.LocalStopCause;
 import com.robotproject.robotagent.Telemetry;
 import com.robotproject.server.RobotChannelService;
 
@@ -89,6 +90,15 @@ public class DispatchDemo {
                 d12_retreatDueUnderStop();
                 d13_boundaryCaseDirected();
                 d14_clearSpeedIndependentOfTelemetry();
+                d15_pathBlockedDeliversTheRetreat();
+                d16_faultsStayEmergencies();
+                d17_forwardTargetStaysHeldWhilePathBlocked();
+                d18_blockInferenceAfterFiveSeconds();
+                d19_inferenceNeedsEvidenceAboutTheLatestWaypoint();
+                d20_systemFaultNeverInfersAnObstruction();
+                d21_blockMustBeContinuous();
+                d22_blockedRetreatWarnsOnce();
+                d23_heldRetreatReleasedWhenTheFaultBecomesABlockedPath();
                 perRun.add(outcomes);
                 runFailures[run - 1] = failCount - failuresBefore;
             }
@@ -775,6 +785,246 @@ public class DispatchDemo {
         }
     }
 
+
+    // ------------------------------------------------------------------
+    // D15-D22: a robot whose local layer is stopped, and why (Telemetry.local_stop_cause / active_command_id)
+    // ------------------------------------------------------------------
+    private static final Instant T0 = Instant.parse("2030-01-01T00:00:00Z");
+
+    /** A service whose graph runs on a clock the test controls (the 5 s confirmation window is measured on it). */
+    private static MutableClock controlledClock(MissionManager mm) {
+        MutableClock clock = new MutableClock(T0);
+        mm.graph().setClock(clock);
+        return clock;
+    }
+
+    private static void d15_pathBlockedDeliversTheRetreat() {
+        header("D15: while the robot reports a blocked path (not a fault), a retreat is delivered at once and Java sends no STOP");
+        RobotChannelService svc = new RobotChannelService();
+        MissionManager mm = svc.getMissionManager();
+        Robot r = new Robot(svc, ROBOT);
+        prelude(r, null, 1.0, CommandType.COMMAND_TYPE_CONTINUE);
+        long ack = r.lastRerouteId();
+        int n = r.obs.size();
+        r.tickStopped(10, 2, 0.8, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        check("a PATH_BLOCKED tick with a hazard at 0.8 m (inside Java's 1.0 m proximity band) sends NO command (got "
+                + (r.obs.size() - n) + ")", r.obs.size() == n);
+        int since = mark();
+        mm.reportEdgeObstruction("B", "D", "blk", 0.3, 0.9);
+        List<Cmd> sent = r.obs.since(n);
+        check("the retreat REROUTE (10.0, 0.0) is delivered immediately, and it is the only command (got " + sent + ")",
+                sent.size() == 1 && sent.get(0).is(CommandType.COMMAND_TYPE_REROUTE, 10.0, 0.0));
+        check("log has \"Dispatch (urgent)\" and no \"Dispatch held\"",
+                segment(since).contains("Dispatch (urgent)") && !segment(since).contains("Dispatch held"));
+        n = r.obs.size();
+        for (int i = 0; i < 4; i++) {
+            r.tickStopped(10, 2, 0.8, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, r.lastRerouteId());
+        }
+        check("four more PATH_BLOCKED ticks: still no command, in particular no STOP (got " + r.obs.since(n) + ")", r.obs.size() == n);
+        r.tick(10, 2, 8.0, false, 1.0);
+        checkCmd("the robot is moving again (obstacle 8.0): the normal tick", r.obs.last(), CommandType.COMMAND_TYPE_CONTINUE, null, null);
+        r.tick(10, 0);
+        checkCmd("the retreat completes at B: the plan continues around the blocked corridor", r.obs.last(),
+                CommandType.COMMAND_TYPE_REROUTE, 20.0, 0.0);
+        checkIdsConsecutive("D15", r.obs);
+    }
+
+    private static void d16_faultsStayEmergencies() {
+        header("D16: a system fault, and a stop with no stated cause (an older C++ agent), are still emergencies");
+        for (LocalStopCause cause : new LocalStopCause[] {LocalStopCause.LOCAL_STOP_CAUSE_SYSTEM_FAULT,
+                LocalStopCause.LOCAL_STOP_CAUSE_UNSPECIFIED}) {
+            RobotChannelService svc = new RobotChannelService();
+            MissionManager mm = svc.getMissionManager();
+            Robot r = new Robot(svc, ROBOT);
+            prelude(r, null, 1.0, CommandType.COMMAND_TYPE_CONTINUE);
+            long ack = r.lastRerouteId();
+            r.tickStopped(10, 2, null, cause, ack);
+            checkCmd(cause + ": the stopped tick", r.obs.last(), CommandType.COMMAND_TYPE_STOP, null, null);
+            int n = r.obs.size();
+            int since = mark();
+            mm.reportEdgeObstruction("B", "D", "blk", 0.3, 0.9);
+            check(cause + ": the retreat is held, nothing is sent by the report (got " + (r.obs.size() - n) + ")", r.obs.size() == n);
+            check(cause + ": log has \"Dispatch held (safety STOP_EMERGENCY)\"", segment(since).contains("Dispatch held (safety STOP_EMERGENCY)"));
+            r.tickStopped(10, 2, null, cause, ack);
+            r.tickStopped(10, 2, null, cause, ack);
+            check(cause + ": nothing but STOP is sent while it lasts", r.obs.since(n).stream().allMatch(c -> c.type == CommandType.COMMAND_TYPE_STOP)
+                    && r.obs.since(n).size() == 2);
+            n = r.obs.size();
+            r.tick(10, 2, 8.0, false, 1.0);
+            List<Cmd> atRelease = r.obs.since(n);
+            check(cause + ": once the stop lifts, exactly one REROUTE (10.0, 0.0) (got " + atRelease + ")",
+                    atRelease.size() == 1 && atRelease.get(0).is(CommandType.COMMAND_TYPE_REROUTE, 10.0, 0.0));
+        }
+    }
+
+    private static void d17_forwardTargetStaysHeldWhilePathBlocked() {
+        header("D17: a FORWARD target is not delivered while the robot is stopped; it is delivered once, when the stop lifts");
+        RobotChannelService svc = new RobotChannelService();
+        MissionManager mm = svc.getMissionManager();
+        Robot r = new Robot(svc, ROBOT);
+        r.tick(0, 0);
+        checkCmd("tick (0, 0)", r.obs.last(), CommandType.COMMAND_TYPE_REROUTE, 10.0, 0.0);
+        long ack = r.lastRerouteId();
+        int n = r.obs.size();
+        int since = mark();
+        r.tickStopped(10, 0, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);   // arrives at B while stopped
+        check("the next leg (B -> D) is not sent while PATH_BLOCKED (got " + (r.obs.size() - n) + " new commands)", r.obs.size() == n);
+        check("log has \"Dispatch held (safety STOP_PATH_BLOCKED)\"", segment(since).contains("Dispatch held (safety STOP_PATH_BLOCKED)"));
+        r.tickStopped(10, 0, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        check("still nothing after another PATH_BLOCKED tick", r.obs.size() == n);
+        r.tick(10, 0, 8.0, false, 1.0);
+        List<Cmd> released = r.obs.since(n);
+        check("when the stop lifts, exactly one command: the held REROUTE (10.0, 9.0) (got " + released + ")",
+                released.size() == 1 && released.get(0).is(CommandType.COMMAND_TYPE_REROUTE, 10.0, 9.0));
+        checkIdsConsecutive("D17", r.obs);
+    }
+
+    private static void d18_blockInferenceAfterFiveSeconds() {
+        header("D18: 5 s of continuous PATH_BLOCKED on the latest waypoint -> Java records an unknown obstruction ahead and retreats");
+        RobotChannelService svc = new RobotChannelService();
+        MissionManager mm = svc.getMissionManager();
+        MutableClock clock = controlledClock(mm);
+        Robot r = new Robot(svc, ROBOT);
+        prelude(r, null, 1.0, CommandType.COMMAND_TYPE_CONTINUE);
+        long ack = r.lastRerouteId();
+        int n = r.obs.size();
+        int since = mark();
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        clock.advance(Duration.ofSeconds(4));
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        check("after 4 s: nothing recorded, nothing sent", r.obs.size() == n && !segment(since).contains("has reported a local blockage"));
+        clock.advance(Duration.ofMillis(1100));
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        String seg = segment(since);
+        check("after 5.1 s: log has \"recording obstruction 'blocked:robot-1:1' on B->D at fraction 0.356\"",
+                seg.contains("recording obstruction 'blocked:robot-1:1' on B->D at fraction 0.356"));
+        List<Cmd> sent = r.obs.since(n);
+        check("and exactly one command was sent: the retreat REROUTE (10.0, 0.0), no STOP (got " + sent + ")",
+                sent.size() == 1 && sent.get(0).is(CommandType.COMMAND_TYPE_REROUTE, 10.0, 0.0));
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, r.lastRerouteId());
+        check("the same block is not recorded twice", count(segment(since), "has reported a local blockage") == 1);
+        r.tick(10, 2, 8.0, false, 1.0);
+        r.tick(10, 0);
+        checkCmd("the retreat completes and the plan goes around: tick (10, 0)", r.obs.last(), CommandType.COMMAND_TYPE_REROUTE, 20.0, 0.0);
+        checkIdsConsecutive("D18", r.obs);
+    }
+
+    private static void d19_inferenceNeedsEvidenceAboutTheLatestWaypoint() {
+        header("D19: a block that belongs to an OLDER waypoint (acknowledged id differs) is not evidence about the current one");
+        RobotChannelService svc = new RobotChannelService();
+        MissionManager mm = svc.getMissionManager();
+        MutableClock clock = controlledClock(mm);
+        Robot r = new Robot(svc, ROBOT);
+        prelude(r, null, 1.0, CommandType.COMMAND_TYPE_CONTINUE);
+        long staleAck = r.lastRerouteId() - 1;
+        int n = r.obs.size();
+        int since = mark();
+        for (int i = 0; i < 4; i++) {
+            r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, staleAck);
+            clock.advance(Duration.ofSeconds(2));
+        }
+        check("8 s of PATH_BLOCKED acknowledging the previous waypoint: nothing recorded, nothing sent",
+                r.obs.size() == n && !segment(since).contains("has reported a local blockage"));
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, 0);
+        clock.advance(Duration.ofSeconds(6));
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, 0);
+        check("an acknowledged id of 0 (an old agent) is no evidence either", r.obs.size() == n && !segment(since).contains("has reported a local blockage"));
+    }
+
+    private static void d20_systemFaultNeverInfersAnObstruction() {
+        header("D20: a system fault for 10 s records no obstruction and starts no retreat; Java keeps sending STOP");
+        RobotChannelService svc = new RobotChannelService();
+        MissionManager mm = svc.getMissionManager();
+        MutableClock clock = controlledClock(mm);
+        Robot r = new Robot(svc, ROBOT);
+        prelude(r, null, 1.0, CommandType.COMMAND_TYPE_CONTINUE);
+        long ack = r.lastRerouteId();
+        int n = r.obs.size();
+        int since = mark();
+        for (int i = 0; i < 5; i++) {
+            r.tickStopped(10, 2, null, LocalStopCause.LOCAL_STOP_CAUSE_SYSTEM_FAULT, ack);
+            clock.advance(Duration.ofSeconds(2));
+        }
+        check("nothing recorded", !segment(since).contains("has reported a local blockage"));
+        check("five STOPs and nothing else (got " + r.obs.since(n) + ")", r.obs.since(n).size() == 5
+                && r.obs.since(n).stream().allMatch(c -> c.type == CommandType.COMMAND_TYPE_STOP));
+    }
+
+    private static void d21_blockMustBeContinuous() {
+        header("D21: the 5 s of PATH_BLOCKED must be continuous: one telemetry message without it restarts the count");
+        RobotChannelService svc = new RobotChannelService();
+        MissionManager mm = svc.getMissionManager();
+        MutableClock clock = controlledClock(mm);
+        Robot r = new Robot(svc, ROBOT);
+        prelude(r, null, 1.0, CommandType.COMMAND_TYPE_CONTINUE);
+        long ack = r.lastRerouteId();
+        int n = r.obs.size();
+        int since = mark();
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        clock.advance(Duration.ofSeconds(4));
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        r.tick(10, 2, 8.0, false, 1.0);                 // the robot moved on by itself: the local layer found its way
+        clock.advance(Duration.ofSeconds(4));
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        clock.advance(Duration.ofSeconds(4));
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        check("4 s + a clear tick + 4 s: nothing recorded (a transient block that the robot solved itself)",
+                !segment(since).contains("has reported a local blockage") && r.obs.since(n).stream().noneMatch(c -> c.type == CommandType.COMMAND_TYPE_REROUTE));
+    }
+
+    private static void d22_blockedRetreatWarnsOnce() {
+        header("D22: a retreat that the robot cannot execute (it stays blocked) is reported once to the operator, and not retried");
+        RobotChannelService svc = new RobotChannelService();
+        MissionManager mm = svc.getMissionManager();
+        MutableClock clock = controlledClock(mm);
+        Robot r = new Robot(svc, ROBOT);
+        prelude(r, null, 1.0, CommandType.COMMAND_TYPE_CONTINUE);
+        long ack = r.lastRerouteId();
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);
+        clock.advance(Duration.ofMillis(5100));
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);   // the obstruction is recorded, the retreat sent
+        long retreatId = r.lastRerouteId();
+        int n = r.obs.size();
+        int since = mark();
+        r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, retreatId);   // accepted the retreat, still blocked
+        clock.advance(Duration.ofMillis(5100));
+        for (int i = 0; i < 3; i++) {
+            r.tickStopped(10, 2, 1.2, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, retreatId);
+            clock.advance(Duration.ofSeconds(1));
+        }
+        String seg = segment(since);
+        check("exactly one WARNING about the retreat (got " + count(seg, "has been locally blocked for more than 5 s on its retreat to B") + ")",
+                count(seg, "has been locally blocked for more than 5 s on its retreat to B") == 1);
+        check("no new obstruction is recorded and no new command is sent (got " + r.obs.since(n) + ")",
+                !seg.contains("has reported a local blockage") && r.obs.size() == n);
+    }
+
+    private static void d23_heldRetreatReleasedWhenTheFaultBecomesABlockedPath() {
+        header("D23: a retreat held under a system fault is released as soon as the stop turns into a blocked path, with no STOP");
+        RobotChannelService svc = new RobotChannelService();
+        MissionManager mm = svc.getMissionManager();
+        Robot r = new Robot(svc, ROBOT);
+        prelude(r, null, 1.0, CommandType.COMMAND_TYPE_CONTINUE);
+        long ack = r.lastRerouteId();
+        r.tickStopped(10, 2, null, LocalStopCause.LOCAL_STOP_CAUSE_SYSTEM_FAULT, ack);
+        checkCmd("the fault tick", r.obs.last(), CommandType.COMMAND_TYPE_STOP, null, null);
+        int n = r.obs.size();
+        int since = mark();
+        mm.reportEdgeObstruction("B", "D", "blk", 0.3, 0.9);
+        check("the retreat is held under the fault (got " + (r.obs.size() - n) + " commands)",
+                r.obs.size() == n && mm.hasHeldDispatch(ROBOT) && segment(since).contains("Dispatch held (safety STOP_EMERGENCY)"));
+        r.tickStopped(10, 2, null, LocalStopCause.LOCAL_STOP_CAUSE_SYSTEM_FAULT, ack);
+        check("while the fault lasts only STOP is sent, and the retreat stays held",
+                r.obs.since(n).size() == 1 && r.obs.since(n).get(0).type == CommandType.COMMAND_TYPE_STOP && mm.hasHeldDispatch(ROBOT));
+        n = r.obs.size();
+        r.tickStopped(10, 2, 0.8, LocalStopCause.LOCAL_STOP_CAUSE_PATH_BLOCKED, ack);   // the fault cleared; the path is still blocked
+        List<Cmd> sent = r.obs.since(n);
+        check("the stop became a blocked path: exactly one command, the held REROUTE (10.0, 0.0), no STOP (got " + sent + ")",
+                sent.size() == 1 && sent.get(0).is(CommandType.COMMAND_TYPE_REROUTE, 10.0, 0.0));
+        check("the held slot is empty after the release", !mm.hasHeldDispatch(ROBOT));
+        checkIdsConsecutive("D23", r.obs);
+    }
+
     // ------------------------------------------------------------------
     // Robot, fake observer, telemetry
     // ------------------------------------------------------------------
@@ -798,6 +1048,19 @@ public class DispatchDemo {
         void tick(double x, double y, Double obstacleDistance, boolean emergency, double speed) {
             stream.onNext(tel(id, x, y, obstacleDistance, emergency, speed, ++timestamp));
         }
+
+        /** A telemetry message from a robot whose local layer is stopped, with its cause and the REROUTE it is executing. */
+        void tickStopped(double x, double y, Double hazardDistance, LocalStopCause cause, long activeCommandId) {
+            stream.onNext(tel(id, x, y, hazardDistance, true, 0.0, ++timestamp, cause, activeCommandId));
+        }
+
+        long lastRerouteId() {
+            List<Cmd> all = obs.snapshot();
+            for (int i = all.size() - 1; i >= 0; i--) {
+                if (all.get(i).type == CommandType.COMMAND_TYPE_REROUTE) { return all.get(i).id; }
+            }
+            return 0;
+        }
     }
 
     /** Prelude P: (0,0) -> REROUTE (10.0, 0.0); (10,0) -> REROUTE (10.0, 9.0); (10,2) -> the expected third command. */
@@ -812,7 +1075,14 @@ public class DispatchDemo {
 
     static Telemetry tel(String robot, double x, double y, Double obstacleDistance, boolean emergency, double speed,
             long timestamp) {
+        return tel(robot, x, y, obstacleDistance, emergency, speed, timestamp, LocalStopCause.LOCAL_STOP_CAUSE_UNSPECIFIED, 0L);
+    }
+
+    static Telemetry tel(String robot, double x, double y, Double obstacleDistance, boolean emergency, double speed,
+            long timestamp, LocalStopCause cause, long activeCommandId) {
         Telemetry.Builder b = Telemetry.newBuilder()
+                .setLocalStopCause(cause)
+                .setActiveCommandId(activeCommandId)
                 .setRobotId(robot)
                 .setPositionX(x)
                 .setPositionY(y)

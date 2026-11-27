@@ -41,7 +41,8 @@ struct SectorReading {
 struct SensorObservation {
     std::string source_id;
     Frame frame = Frame::ROBOT;
-    SteadyTime acquired_at{};                   // local monotonic time of the measurement
+    SteadyTime acquired_at{};                   // local monotonic time of the measurement (the CENTRE when uncertain)
+    double time_uncertainty_s = 0.0;            // HALF-WIDTH of acquired_at; conservative age = (now - acquired_at) + this
     Validity validity = Validity::UNAVAILABLE;
     std::optional<double> uncertainty_m;
     std::optional<double> confidence;

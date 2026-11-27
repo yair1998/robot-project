@@ -2,10 +2,12 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 
+#include "clock_mapper.h"
 #include "perception_message.h"
 #include "robot_config.h"
 #include "sensor_provider.h"
@@ -27,9 +29,12 @@ struct AdapterStats {
 };
 
 // ISensorProvider fed by an external perception process. ONE slot, latest wins: a burst can never build a backlog of
-// old frames, and offer() never waits for the consumer. snapshot() reports VALID / STALE / UNAVAILABLE from the
-// observation's age, where age = (now - local receive time) + sender_age_at_send. Implemented and tested in this
-// task; only the transport that would call offer() (socket / gRPC receiver) is not part of it.
+// old frames, and offer() never waits for the consumer. offer() maps the sender's time ONCE (clock_mapper.h, the mode of
+// config.time_mode) to an acquisition time (centre) and a half-width uncertainty on the robot clock; snapshot() reports
+// VALID / STALE / UNAVAILABLE from the conservative age (now - acquired_at) + uncertainty. A message is rejected - and
+// changes nothing, not the slot, not the session state - when it repeats or precedes the last capture of its session
+// (frame_id), or when its capture time is older than the one held, whatever its session: a re-sent frame never refreshes
+// freshness, and a late message never replaces newer data. Only the transport that would call offer() is not part of it.
 class PythonPerceptionAdapter final : public ISensorProvider {
 public:
     // corridor_half_width_m: an obstacle whose lateral offset is within this is in the robot's forward swept
@@ -46,21 +51,25 @@ public:
     AdapterStats stats() const;
 
 private:
-    std::optional<RejectReason> validateLocked(const PerceptionMessage& message) const;
+    std::optional<RejectReason> validateLocked(const PerceptionMessage& message, SteadyTime received_at,
+                                               MappedTime* mapped) const;
 
     PythonAdapterConfig config_;
     double corridor_half_width_m_;
     const IClock& clock_;
+    std::unique_ptr<IClockMapper> mapper_;   // SharedClockMapper or RelativeAgeMapper, chosen once from config_.time_mode
 
-    mutable std::mutex mutex_;   // guards everything below; held only for a validation and one message copy
+    mutable std::mutex mutex_;   // guards everything below; held only for a validation, one mapping and one message copy
     struct Slot {
         PerceptionMessage message;
         SteadyTime received_at{};
+        MappedTime mapped;        // the robot-clock acquisition time (centre) and its half-width
         bool consumed = false;
     };
     std::optional<Slot> slot_;
     std::string session_id_;
     std::optional<uint64_t> last_sequence_;
+    std::optional<uint64_t> last_frame_id_;   // of the last accepted message, in session_id_
     AdapterStats stats_;
 };
 

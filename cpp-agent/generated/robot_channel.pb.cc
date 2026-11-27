@@ -46,7 +46,10 @@ PROTOBUF_CONSTEXPR Telemetry::Telemetry(
   , /*decltype(_impl_.battery_)*/0
   , /*decltype(_impl_.timestamp_)*/int64_t{0}
   , /*decltype(_impl_.nearest_obstacle_distance_)*/0
-  , /*decltype(_impl_.emergency_stop_)*/false} {}
+  , /*decltype(_impl_.emergency_stop_)*/false
+  , /*decltype(_impl_.local_stop_cause_)*/0
+  , /*decltype(_impl_.active_command_id_)*/int64_t{0}
+  , /*decltype(_impl_.body_yaw_rad_)*/0} {}
 struct TelemetryDefaultTypeInternal {
   PROTOBUF_CONSTEXPR TelemetryDefaultTypeInternal()
       : _instance(::_pbi::ConstantInitialized{}) {}
@@ -75,7 +78,7 @@ struct CommandDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 CommandDefaultTypeInternal _Command_default_instance_;
 }  // namespace robotagent
 static ::_pb::Metadata file_level_metadata_robot_5fchannel_2eproto[3];
-static const ::_pb::EnumDescriptor* file_level_enum_descriptors_robot_5fchannel_2eproto[1];
+static const ::_pb::EnumDescriptor* file_level_enum_descriptors_robot_5fchannel_2eproto[2];
 static constexpr ::_pb::ServiceDescriptor const** file_level_service_descriptors_robot_5fchannel_2eproto = nullptr;
 
 const uint32_t TableStruct_robot_5fchannel_2eproto::offsets[] PROTOBUF_SECTION_VARIABLE(protodesc_cold) = {
@@ -101,14 +104,20 @@ const uint32_t TableStruct_robot_5fchannel_2eproto::offsets[] PROTOBUF_SECTION_V
   PROTOBUF_FIELD_OFFSET(::robotagent::Telemetry, _impl_.timestamp_),
   PROTOBUF_FIELD_OFFSET(::robotagent::Telemetry, _impl_.nearest_obstacle_distance_),
   PROTOBUF_FIELD_OFFSET(::robotagent::Telemetry, _impl_.emergency_stop_),
-  ~0u,
+  PROTOBUF_FIELD_OFFSET(::robotagent::Telemetry, _impl_.local_stop_cause_),
+  PROTOBUF_FIELD_OFFSET(::robotagent::Telemetry, _impl_.active_command_id_),
+  PROTOBUF_FIELD_OFFSET(::robotagent::Telemetry, _impl_.body_yaw_rad_),
   ~0u,
   ~0u,
   ~0u,
   ~0u,
   ~0u,
   0,
+  1,
   ~0u,
+  ~0u,
+  ~0u,
+  2,
   ~0u,  // no _has_bits_
   PROTOBUF_FIELD_OFFSET(::robotagent::Command, _internal_metadata_),
   ~0u,  // no _extensions_
@@ -123,8 +132,8 @@ const uint32_t TableStruct_robot_5fchannel_2eproto::offsets[] PROTOBUF_SECTION_V
 };
 static const ::_pbi::MigrationSchema schemas[] PROTOBUF_SECTION_VARIABLE(protodesc_cold) = {
   { 0, -1, -1, sizeof(::robotagent::Waypoint)},
-  { 8, 22, -1, sizeof(::robotagent::Telemetry)},
-  { 30, -1, -1, sizeof(::robotagent::Command)},
+  { 8, 25, -1, sizeof(::robotagent::Telemetry)},
+  { 36, -1, -1, sizeof(::robotagent::Command)},
 };
 
 static const ::_pb::Message* const file_default_instances[] = {
@@ -135,28 +144,34 @@ static const ::_pb::Message* const file_default_instances[] = {
 
 const char descriptor_table_protodef_robot_5fchannel_2eproto[] PROTOBUF_SECTION_VARIABLE(protodesc_cold) =
   "\n\023robot_channel.proto\022\nrobotagent\" \n\010Way"
-  "point\022\t\n\001x\030\001 \001(\001\022\t\n\001y\030\002 \001(\001\"\326\001\n\tTelemetr"
+  "point\022\t\n\001x\030\001 \001(\001\022\t\n\001y\030\002 \001(\001\"\346\002\n\tTelemetr"
   "y\022\020\n\010robot_id\030\001 \001(\t\022\022\n\nposition_x\030\002 \001(\001\022"
   "\022\n\nposition_y\030\003 \001(\001\022\r\n\005speed\030\004 \001(\001\022\017\n\007ba"
-  "ttery\030\005 \001(\001\022\021\n\ttimestamp\030\006 \001(\003\022&\n\031neares"
-  "t_obstacle_distance\030\007 \001(\001H\000\210\001\001\022\026\n\016emerge"
-  "ncy_stop\030\010 \001(\010B\034\n\032_nearest_obstacle_dist"
-  "ance\"\222\001\n\007Command\022\020\n\010robot_id\030\001 \001(\t\022%\n\004ty"
-  "pe\030\002 \001(\0162\027.robotagent.CommandType\022\024\n\014tar"
-  "get_speed\030\003 \001(\001\022\022\n\ncommand_id\030\004 \001(\003\022$\n\006t"
-  "arget\030\005 \001(\0132\024.robotagent.Waypoint*\254\001\n\013Co"
-  "mmandType\022\034\n\030COMMAND_TYPE_UNSPECIFIED\020\000\022"
-  "\031\n\025COMMAND_TYPE_CONTINUE\020\001\022\032\n\026COMMAND_TY"
-  "PE_SLOW_DOWN\020\002\022\025\n\021COMMAND_TYPE_STOP\020\003\022\027\n"
-  "\023COMMAND_TYPE_RESUME\020\004\022\030\n\024COMMAND_TYPE_R"
-  "EROUTE\020\0052I\n\014RobotChannel\0229\n\007Connect\022\025.ro"
-  "botagent.Telemetry\032\023.robotagent.Command("
-  "\0010\001B\037\n\033com.robotproject.robotagentP\001b\006pr"
-  "oto3"
+  "ttery\030\005 \001(\001\022\026\n\ttimestamp\030\006 \001(\003H\000\210\001\001\022&\n\031n"
+  "earest_obstacle_distance\030\007 \001(\001H\001\210\001\001\022\026\n\016e"
+  "mergency_stop\030\010 \001(\010\0224\n\020local_stop_cause\030"
+  "\t \001(\0162\032.robotagent.LocalStopCause\022\031\n\021act"
+  "ive_command_id\030\n \001(\003\022\031\n\014body_yaw_rad\030\013 \001"
+  "(\001H\002\210\001\001B\014\n\n_timestampB\034\n\032_nearest_obstac"
+  "le_distanceB\017\n\r_body_yaw_rad\"\222\001\n\007Command"
+  "\022\020\n\010robot_id\030\001 \001(\t\022%\n\004type\030\002 \001(\0162\027.robot"
+  "agent.CommandType\022\024\n\014target_speed\030\003 \001(\001\022"
+  "\022\n\ncommand_id\030\004 \001(\003\022$\n\006target\030\005 \001(\0132\024.ro"
+  "botagent.Waypoint*\254\001\n\013CommandType\022\034\n\030COM"
+  "MAND_TYPE_UNSPECIFIED\020\000\022\031\n\025COMMAND_TYPE_"
+  "CONTINUE\020\001\022\032\n\026COMMAND_TYPE_SLOW_DOWN\020\002\022\025"
+  "\n\021COMMAND_TYPE_STOP\020\003\022\027\n\023COMMAND_TYPE_RE"
+  "SUME\020\004\022\030\n\024COMMAND_TYPE_REROUTE\020\005*x\n\016Loca"
+  "lStopCause\022 \n\034LOCAL_STOP_CAUSE_UNSPECIFI"
+  "ED\020\000\022!\n\035LOCAL_STOP_CAUSE_PATH_BLOCKED\020\001\022"
+  "!\n\035LOCAL_STOP_CAUSE_SYSTEM_FAULT\020\0022I\n\014Ro"
+  "botChannel\0229\n\007Connect\022\025.robotagent.Telem"
+  "etry\032\023.robotagent.Command(\0010\001B\037\n\033com.rob"
+  "otproject.robotagentP\001b\006proto3"
   ;
 static ::_pbi::once_flag descriptor_table_robot_5fchannel_2eproto_once;
 const ::_pbi::DescriptorTable descriptor_table_robot_5fchannel_2eproto = {
-    false, false, 724, descriptor_table_protodef_robot_5fchannel_2eproto,
+    false, false, 990, descriptor_table_protodef_robot_5fchannel_2eproto,
     "robot_channel.proto",
     &descriptor_table_robot_5fchannel_2eproto_once, nullptr, 0, 3,
     schemas, file_default_instances, TableStruct_robot_5fchannel_2eproto::offsets,
@@ -182,6 +197,21 @@ bool CommandType_IsValid(int value) {
     case 3:
     case 4:
     case 5:
+      return true;
+    default:
+      return false;
+  }
+}
+
+const ::PROTOBUF_NAMESPACE_ID::EnumDescriptor* LocalStopCause_descriptor() {
+  ::PROTOBUF_NAMESPACE_ID::internal::AssignDescriptors(&descriptor_table_robot_5fchannel_2eproto);
+  return file_level_enum_descriptors_robot_5fchannel_2eproto[1];
+}
+bool LocalStopCause_IsValid(int value) {
+  switch (value) {
+    case 0:
+    case 1:
+    case 2:
       return true;
     default:
       return false;
@@ -429,8 +459,14 @@ void Waypoint::InternalSwap(Waypoint* other) {
 class Telemetry::_Internal {
  public:
   using HasBits = decltype(std::declval<Telemetry>()._impl_._has_bits_);
-  static void set_has_nearest_obstacle_distance(HasBits* has_bits) {
+  static void set_has_timestamp(HasBits* has_bits) {
     (*has_bits)[0] |= 1u;
+  }
+  static void set_has_nearest_obstacle_distance(HasBits* has_bits) {
+    (*has_bits)[0] |= 2u;
+  }
+  static void set_has_body_yaw_rad(HasBits* has_bits) {
+    (*has_bits)[0] |= 4u;
   }
 };
 
@@ -453,7 +489,10 @@ Telemetry::Telemetry(const Telemetry& from)
     , decltype(_impl_.battery_){}
     , decltype(_impl_.timestamp_){}
     , decltype(_impl_.nearest_obstacle_distance_){}
-    , decltype(_impl_.emergency_stop_){}};
+    , decltype(_impl_.emergency_stop_){}
+    , decltype(_impl_.local_stop_cause_){}
+    , decltype(_impl_.active_command_id_){}
+    , decltype(_impl_.body_yaw_rad_){}};
 
   _internal_metadata_.MergeFrom<::PROTOBUF_NAMESPACE_ID::UnknownFieldSet>(from._internal_metadata_);
   _impl_.robot_id_.InitDefault();
@@ -465,8 +504,8 @@ Telemetry::Telemetry(const Telemetry& from)
       _this->GetArenaForAllocation());
   }
   ::memcpy(&_impl_.position_x_, &from._impl_.position_x_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.emergency_stop_) -
-    reinterpret_cast<char*>(&_impl_.position_x_)) + sizeof(_impl_.emergency_stop_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.body_yaw_rad_) -
+    reinterpret_cast<char*>(&_impl_.position_x_)) + sizeof(_impl_.body_yaw_rad_));
   // @@protoc_insertion_point(copy_constructor:robotagent.Telemetry)
 }
 
@@ -485,6 +524,9 @@ inline void Telemetry::SharedCtor(
     , decltype(_impl_.timestamp_){int64_t{0}}
     , decltype(_impl_.nearest_obstacle_distance_){0}
     , decltype(_impl_.emergency_stop_){false}
+    , decltype(_impl_.local_stop_cause_){0}
+    , decltype(_impl_.active_command_id_){int64_t{0}}
+    , decltype(_impl_.body_yaw_rad_){0}
   };
   _impl_.robot_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
@@ -518,10 +560,18 @@ void Telemetry::Clear() {
 
   _impl_.robot_id_.ClearToEmpty();
   ::memset(&_impl_.position_x_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.timestamp_) -
-      reinterpret_cast<char*>(&_impl_.position_x_)) + sizeof(_impl_.timestamp_));
-  _impl_.nearest_obstacle_distance_ = 0;
-  _impl_.emergency_stop_ = false;
+      reinterpret_cast<char*>(&_impl_.battery_) -
+      reinterpret_cast<char*>(&_impl_.position_x_)) + sizeof(_impl_.battery_));
+  cached_has_bits = _impl_._has_bits_[0];
+  if (cached_has_bits & 0x00000003u) {
+    ::memset(&_impl_.timestamp_, 0, static_cast<size_t>(
+        reinterpret_cast<char*>(&_impl_.nearest_obstacle_distance_) -
+        reinterpret_cast<char*>(&_impl_.timestamp_)) + sizeof(_impl_.nearest_obstacle_distance_));
+  }
+  ::memset(&_impl_.emergency_stop_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.active_command_id_) -
+      reinterpret_cast<char*>(&_impl_.emergency_stop_)) + sizeof(_impl_.active_command_id_));
+  _impl_.body_yaw_rad_ = 0;
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::PROTOBUF_NAMESPACE_ID::UnknownFieldSet>();
 }
@@ -575,9 +625,10 @@ const char* Telemetry::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx
         } else
           goto handle_unusual;
         continue;
-      // int64 timestamp = 6;
+      // optional int64 timestamp = 6;
       case 6:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 48)) {
+          _Internal::set_has_timestamp(&has_bits);
           _impl_.timestamp_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
           CHK_(ptr);
         } else
@@ -597,6 +648,32 @@ const char* Telemetry::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 64)) {
           _impl_.emergency_stop_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
           CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .robotagent.LocalStopCause local_stop_cause = 9;
+      case 9:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 72)) {
+          uint64_t val = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+          _internal_set_local_stop_cause(static_cast<::robotagent::LocalStopCause>(val));
+        } else
+          goto handle_unusual;
+        continue;
+      // int64 active_command_id = 10;
+      case 10:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 80)) {
+          _impl_.active_command_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // optional double body_yaw_rad = 11;
+      case 11:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 89)) {
+          _Internal::set_has_body_yaw_rad(&has_bits);
+          _impl_.body_yaw_rad_ = ::PROTOBUF_NAMESPACE_ID::internal::UnalignedLoad<double>(ptr);
+          ptr += sizeof(double);
         } else
           goto handle_unusual;
         continue;
@@ -680,8 +757,8 @@ uint8_t* Telemetry::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteDoubleToArray(5, this->_internal_battery(), target);
   }
 
-  // int64 timestamp = 6;
-  if (this->_internal_timestamp() != 0) {
+  // optional int64 timestamp = 6;
+  if (_internal_has_timestamp()) {
     target = stream->EnsureSpace(target);
     target = ::_pbi::WireFormatLite::WriteInt64ToArray(6, this->_internal_timestamp(), target);
   }
@@ -696,6 +773,25 @@ uint8_t* Telemetry::_InternalSerialize(
   if (this->_internal_emergency_stop() != 0) {
     target = stream->EnsureSpace(target);
     target = ::_pbi::WireFormatLite::WriteBoolToArray(8, this->_internal_emergency_stop(), target);
+  }
+
+  // .robotagent.LocalStopCause local_stop_cause = 9;
+  if (this->_internal_local_stop_cause() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteEnumToArray(
+      9, this->_internal_local_stop_cause(), target);
+  }
+
+  // int64 active_command_id = 10;
+  if (this->_internal_active_command_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteInt64ToArray(10, this->_internal_active_command_id(), target);
+  }
+
+  // optional double body_yaw_rad = 11;
+  if (_internal_has_body_yaw_rad()) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteDoubleToArray(11, this->_internal_body_yaw_rad(), target);
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -757,20 +853,38 @@ size_t Telemetry::ByteSizeLong() const {
     total_size += 1 + 8;
   }
 
-  // int64 timestamp = 6;
-  if (this->_internal_timestamp() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int64SizePlusOne(this->_internal_timestamp());
-  }
-
-  // optional double nearest_obstacle_distance = 7;
   cached_has_bits = _impl_._has_bits_[0];
-  if (cached_has_bits & 0x00000001u) {
-    total_size += 1 + 8;
-  }
+  if (cached_has_bits & 0x00000003u) {
+    // optional int64 timestamp = 6;
+    if (cached_has_bits & 0x00000001u) {
+      total_size += ::_pbi::WireFormatLite::Int64SizePlusOne(this->_internal_timestamp());
+    }
 
+    // optional double nearest_obstacle_distance = 7;
+    if (cached_has_bits & 0x00000002u) {
+      total_size += 1 + 8;
+    }
+
+  }
   // bool emergency_stop = 8;
   if (this->_internal_emergency_stop() != 0) {
     total_size += 1 + 1;
+  }
+
+  // .robotagent.LocalStopCause local_stop_cause = 9;
+  if (this->_internal_local_stop_cause() != 0) {
+    total_size += 1 +
+      ::_pbi::WireFormatLite::EnumSize(this->_internal_local_stop_cause());
+  }
+
+  // int64 active_command_id = 10;
+  if (this->_internal_active_command_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int64SizePlusOne(this->_internal_active_command_id());
+  }
+
+  // optional double body_yaw_rad = 11;
+  if (cached_has_bits & 0x00000004u) {
+    total_size += 1 + 8;
   }
 
   return MaybeComputeUnknownFieldsSize(total_size, &_impl_._cached_size_);
@@ -822,14 +936,27 @@ void Telemetry::MergeImpl(::PROTOBUF_NAMESPACE_ID::Message& to_msg, const ::PROT
   if (raw_battery != 0) {
     _this->_internal_set_battery(from._internal_battery());
   }
-  if (from._internal_timestamp() != 0) {
-    _this->_internal_set_timestamp(from._internal_timestamp());
-  }
-  if (from._internal_has_nearest_obstacle_distance()) {
-    _this->_internal_set_nearest_obstacle_distance(from._internal_nearest_obstacle_distance());
+  cached_has_bits = from._impl_._has_bits_[0];
+  if (cached_has_bits & 0x00000003u) {
+    if (cached_has_bits & 0x00000001u) {
+      _this->_impl_.timestamp_ = from._impl_.timestamp_;
+    }
+    if (cached_has_bits & 0x00000002u) {
+      _this->_impl_.nearest_obstacle_distance_ = from._impl_.nearest_obstacle_distance_;
+    }
+    _this->_impl_._has_bits_[0] |= cached_has_bits;
   }
   if (from._internal_emergency_stop() != 0) {
     _this->_internal_set_emergency_stop(from._internal_emergency_stop());
+  }
+  if (from._internal_local_stop_cause() != 0) {
+    _this->_internal_set_local_stop_cause(from._internal_local_stop_cause());
+  }
+  if (from._internal_active_command_id() != 0) {
+    _this->_internal_set_active_command_id(from._internal_active_command_id());
+  }
+  if (cached_has_bits & 0x00000004u) {
+    _this->_internal_set_body_yaw_rad(from._internal_body_yaw_rad());
   }
   _this->_internal_metadata_.MergeFrom<::PROTOBUF_NAMESPACE_ID::UnknownFieldSet>(from._internal_metadata_);
 }
@@ -856,8 +983,8 @@ void Telemetry::InternalSwap(Telemetry* other) {
       &other->_impl_.robot_id_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(Telemetry, _impl_.emergency_stop_)
-      + sizeof(Telemetry::_impl_.emergency_stop_)
+      PROTOBUF_FIELD_OFFSET(Telemetry, _impl_.body_yaw_rad_)
+      + sizeof(Telemetry::_impl_.body_yaw_rad_)
       - PROTOBUF_FIELD_OFFSET(Telemetry, _impl_.position_x_)>(
           reinterpret_cast<char*>(&_impl_.position_x_),
           reinterpret_cast<char*>(&other->_impl_.position_x_));

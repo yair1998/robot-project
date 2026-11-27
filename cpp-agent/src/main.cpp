@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "core/clock.h"
 #include "core/command_mailbox.h"
@@ -21,6 +22,7 @@
 #include "core/python_perception_adapter.h"
 #include "core/robot_config.h"
 #include "core/simulated_sensor_provider.h"
+#include "core/source_coverage.h"
 #include "core/telemetry_channel.h"
 
 using grpc::ClientContext;
@@ -69,17 +71,33 @@ robot::JavaCommand decode(const Command& command) {
     return c;
 }
 
-Telemetry encode(const robot::TelemetrySnapshot& s, const std::string& robotId, int64_t timestamp) {
+Telemetry encode(const robot::TelemetrySnapshot& s, const std::string& robotId) {
     Telemetry telemetry;
     telemetry.set_robot_id(robotId);
     telemetry.set_position_x(s.position.x);
     telemetry.set_position_y(s.position.y);
     telemetry.set_speed(s.measured_speed_mps);   // measured; the requested speed is not reported (one speed field)
     telemetry.set_battery(s.battery);
-    telemetry.set_timestamp(timestamp);
+    // Always set: the robot's monotonic clock at the instant the position refers to. Explicit presence makes 0 (a clock
+    // that starts at 0) representable; only a sender without a clock leaves it absent.
+    telemetry.set_timestamp(s.timestamp_ms);
     telemetry.set_emergency_stop(s.emergency_stop);
+    switch (s.local_stop_cause) {
+        case robot::LocalStopCause::PATH_BLOCKED:
+            telemetry.set_local_stop_cause(robotagent::LOCAL_STOP_CAUSE_PATH_BLOCKED);
+            break;
+        case robot::LocalStopCause::SYSTEM_FAULT:
+            telemetry.set_local_stop_cause(robotagent::LOCAL_STOP_CAUSE_SYSTEM_FAULT);
+            break;
+        case robot::LocalStopCause::NONE:
+            break;   // left unset (UNSPECIFIED): the backend reads that as the strictest cause
+    }
+    telemetry.set_active_command_id(s.active_command_id);
     if (s.nearest_obstacle_m) {
-        telemetry.set_nearest_obstacle_distance(*s.nearest_obstacle_m);   // absent when no valid reading
+        telemetry.set_nearest_obstacle_distance(*s.nearest_obstacle_m);   // the governing hazard; absent when none
+    }
+    if (s.body_yaw_rad) {
+        telemetry.set_body_yaw_rad(*s.body_yaw_rad);   // absent = the motion backend does not know its orientation
     }
     return telemetry;
 }
@@ -111,6 +129,31 @@ int main() {
     logLine("[perception] " + sim.id() + ": REQUIRED_FOR_SAFETY; " + python.id()
             + ": SUPPLEMENTARY, UNAVAILABLE until a receiver feeds it (none in this build)");
 
+    // Startup checks. They add no runtime mechanism: the REQUIRED_FOR_SAFETY role already means "its loss stops the
+    // robot". What they catch is a hazard class that only a SUPPLEMENTARY source can see, whose loss would remove the
+    // protection silently. Today the simulated proximity sensor is the required source and sees "obstacle" in every
+    // sector; the Python source is supplementary and sees the same class. Update this declaration when a sensor or a
+    // hazard class is added (see source_coverage.h).
+    {
+        const std::vector<robot::Sector> allSectors = {robot::Sector::AHEAD, robot::Sector::LEFT, robot::Sector::RIGHT};
+        const std::vector<robot::SourceCoverage> coverage = {
+            {sim.id(), robot::SourceRole::REQUIRED_FOR_SAFETY, {{"obstacle", allSectors}}},
+            {python.id(), robot::SourceRole::SUPPLEMENTARY, {{"obstacle", allSectors}}}};
+        std::vector<robot::ConfigFinding> findings = robot::checkCoverage(coverage, {"obstacle"});
+        for (const robot::ConfigFinding& finding : robot::checkRobotConfig(config)) {
+            findings.push_back(finding);
+        }
+        bool refuse = false;
+        for (const robot::ConfigFinding& finding : findings) {
+            logLine(std::string(finding.error ? "[config] ERROR: " : "[config] WARNING: ") + finding.message);
+            refuse = refuse || finding.error;
+        }
+        if (refuse) {
+            logLine("[config] refusing to start");
+            return 1;
+        }
+    }
+
     auto channel = grpc::CreateChannel(target, grpc::InsecureChannelCredentials());
     std::unique_ptr<RobotChannel::Stub> stub = RobotChannel::NewStub(channel);
     ClientContext context;
@@ -139,14 +182,13 @@ int main() {
 
     std::thread writer([stream, &telemetryChannel, &mailbox, robotId]() {
         uint64_t lastSeq = 0;
-        int64_t timestamp = 0;
         while (true) {
             std::optional<robot::TelemetrySnapshot> snapshot = telemetryChannel.waitNewer(lastSeq);
             if (!snapshot) {
                 return;
             }
             lastSeq = snapshot->seq;
-            if (!stream->Write(encode(*snapshot, robotId, ++timestamp))) {
+            if (!stream->Write(encode(*snapshot, robotId))) {
                 logLine("[stream] Write() failed - the Java stream is broken");
                 mailbox.markStreamBroken("Write() failed");
                 return;

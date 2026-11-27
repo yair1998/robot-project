@@ -28,15 +28,26 @@ void markOccupied(SectorReading& s, double range, double uncertainty, double con
 
 PythonPerceptionAdapter::PythonPerceptionAdapter(PythonAdapterConfig config, double corridor_half_width_m,
                                                  const IClock& clock)
-    : config_(std::move(config)), corridor_half_width_m_(corridor_half_width_m), clock_(clock) {}
+    : config_(std::move(config)), corridor_half_width_m_(corridor_half_width_m), clock_(clock) {
+    if (config_.time_mode == PerceptionTimeMode::SHARED_CLOCK) {
+        mapper_ = std::make_unique<SharedClockMapper>(config_.shared_clock_domain, config_.min_capture_uncertainty_s,
+                                                      config_.max_future_s);
+    } else {
+        mapper_ = std::make_unique<RelativeAgeMapper>(config_.min_capture_uncertainty_s,
+                                                      config_.assumed_max_transport_latency_s);
+    }
+}
 
-std::optional<RejectReason> PythonPerceptionAdapter::validateLocked(const PerceptionMessage& m) const {
+std::optional<RejectReason> PythonPerceptionAdapter::validateLocked(const PerceptionMessage& m, SteadyTime received_at,
+                                                                    MappedTime* mapped) const {
     if (m.schema_version != config_.schema_version) return RejectReason::UNKNOWN_SCHEMA_VERSION;
     if (m.robot_id != config_.expected_robot_id) return RejectReason::WRONG_ROBOT_ID;
     if (m.frame != "ROBOT") return RejectReason::UNSUPPORTED_FRAME;
 
-    if (!finite(m.sender_age_at_send_ms)) return RejectReason::NON_FINITE_VALUE;
-    if (m.sender_age_at_send_ms < 0.0) return RejectReason::NEGATIVE_VALUE;
+    if (m.sender_age_at_send_ms && !finite(*m.sender_age_at_send_ms)) return RejectReason::NON_FINITE_VALUE;
+    if (m.sender_age_at_send_ms && *m.sender_age_at_send_ms < 0.0) return RejectReason::NEGATIVE_VALUE;
+    if (!finite(m.capture_uncertainty_ms)) return RejectReason::NON_FINITE_VALUE;
+    if (m.capture_uncertainty_ms < 0.0) return RejectReason::NEGATIVE_VALUE;
     for (const PerceivedObstacle& o : m.obstacles) {
         if (!finite(o.bearing_rad) || !finite(o.range_m) || !finite(o.range_uncertainty_m) || !finite(o.confidence)
                 || (o.width_m && !finite(*o.width_m))) {
@@ -57,10 +68,30 @@ std::optional<RejectReason> PythonPerceptionAdapter::validateLocked(const Percep
         }
     }
 
-    // A new session (a restarted sender) resets sequence tracking, so it is never locked out.
-    if (m.session_id == session_id_ && last_sequence_ && m.sequence <= *last_sequence_) {
+    // Transport order: a new session (a restarted sender) resets sequence tracking, so it is never locked out.
+    bool sameSession = m.session_id == session_id_;
+    if (sameSession && last_sequence_ && m.sequence <= *last_sequence_) {
         return RejectReason::OUT_OF_ORDER;
     }
+    // Capture identity: one message per capture, frame ids strictly increasing within a session.
+    if (sameSession && last_frame_id_) {
+        if (m.frame_id == *last_frame_id_) return RejectReason::DUPLICATE_FRAME;
+        if (m.frame_id < *last_frame_id_) return RejectReason::OUT_OF_ORDER;
+    }
+    // Clock association, once per message (never per snapshot).
+    SenderTime sender;
+    sender.domain = m.clock_domain;
+    sender.capture_ns = m.capture_time_ns;
+    if (m.sender_age_at_send_ms) {
+        sender.age_at_send_s = *m.sender_age_at_send_ms / 1000.0;
+    }
+    sender.declared_uncertainty_s = m.capture_uncertainty_ms / 1000.0;
+    RejectReason why = RejectReason::COUNT;
+    std::optional<MappedTime> t = mapper_->map(sender, received_at, &why);
+    if (!t) return why;
+    // Capture order in ANY session: a late message (an older capture, also from an older session) never replaces newer data.
+    if (slot_ && t->acquired_at < slot_->mapped.acquired_at) return RejectReason::OUT_OF_ORDER;
+    *mapped = *t;
     return std::nullopt;
 }
 
@@ -68,17 +99,19 @@ std::optional<RejectReason> PythonPerceptionAdapter::offer(const PerceptionMessa
     SteadyTime receivedAt = clock_.now();
     std::lock_guard<std::mutex> lock(mutex_);
     ++stats_.offered;
-    std::optional<RejectReason> reject = validateLocked(message);
+    MappedTime mapped;
+    std::optional<RejectReason> reject = validateLocked(message, receivedAt, &mapped);
     if (reject) {
         ++stats_.rejected[static_cast<int>(*reject)];
-        return reject;
+        return reject;   // nothing else changes: not the slot, not the session, sequence or frame tracking
     }
     if (slot_ && !slot_->consumed) {
         ++stats_.replaced_unconsumed;
     }
     session_id_ = message.session_id;
     last_sequence_ = message.sequence;
-    slot_ = Slot{message, receivedAt, false};
+    last_frame_id_ = message.frame_id;
+    slot_ = Slot{message, receivedAt, mapped, false};
     ++stats_.accepted;
     return std::nullopt;
 }
@@ -103,9 +136,11 @@ SensorObservation PythonPerceptionAdapter::snapshot(SteadyTime now) {
         return obs;
     }
 
-    double senderAge = slot->message.sender_age_at_send_ms / 1000.0;
-    double age = secondsBetween(slot->received_at, now) + senderAge;   // never sender clock vs local clock
-    obs.acquired_at = plusSeconds(slot->received_at, -senderAge);
+    // The conservative age: from the robot-clock acquisition centre, plus its half-width. Both are robot-clock values
+    // (mapped once in offer()), so nothing from the sender's clock is compared with the local clock here.
+    obs.acquired_at = slot->mapped.acquired_at;
+    obs.time_uncertainty_s = slot->mapped.uncertainty_s;
+    double age = secondsBetween(obs.acquired_at, now) + obs.time_uncertainty_s;
     if (age <= config_.stale_after_s) {
         obs.validity = Validity::VALID;
     } else if (age <= config_.unavailable_after_s) {

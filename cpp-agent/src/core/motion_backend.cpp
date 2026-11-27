@@ -36,4 +36,11 @@ void SimulatedMotionBackend::step(double dt_s) {
     measured_speed_ = dt_s > 0.0 ? travelled / dt_s : 0.0;
 }
 
+std::optional<double> SimulatedMotionBackend::bodyYaw() const {
+    if (!std::isfinite(config_.body_yaw_rad)) {
+        return std::nullopt;   // a broken setting is "unknown", never a made-up orientation
+    }
+    return normalizeAngle(config_.body_yaw_rad);   // apply() never changes it: the simulated base does not rotate
+}
+
 }  // namespace robot
