@@ -143,6 +143,11 @@ int main() {
         for (const robot::ConfigFinding& finding : robot::checkRobotConfig(config)) {
             findings.push_back(finding);
         }
+        // BODY-frame prerequisites (docs/perception/body-frame-contract.md): no finding while python.body_frame_enabled is false (the
+        // default), so today's startup is unchanged; with BODY enabled a missing body yaw or an invalid setting refuses to start.
+        for (const robot::ConfigFinding& finding : robot::checkBodyFramePrerequisites(motion.bodyYaw().has_value(), config)) {
+            findings.push_back(finding);
+        }
         bool refuse = false;
         for (const robot::ConfigFinding& finding : findings) {
             logLine(std::string(finding.error ? "[config] ERROR: " : "[config] WARNING: ") + finding.message);

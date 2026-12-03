@@ -48,6 +48,12 @@ struct SensorObservation {
     std::optional<double> confidence;
     std::array<SectorReading, kSectorCount> sectors{};
     bool emergency_input = false;               // a hardware safety condition (e-stop, bumper contact)
+    // true: the PROVIDER has already accounted for the time elapsed since the measurement (the robot's own motion as an exact
+    // transform, every remaining effect under its own name), so LocalPerception must NOT add its generic age * speed term
+    // (compensateAge): for such an observation that term would count the robot's motion a second time and blur separate
+    // effects into one number. Default false: every legacy observation keeps the generic term, unchanged. Only a provider
+    // that really did the accounting may set it (today: the BODY-frame path of PythonPerceptionAdapter, for PLACED observations).
+    bool time_terms_included = false;
     std::string detail;                         // why the observation is not VALID, for logs
 };
 

@@ -42,6 +42,12 @@ void vetoOnly(SensorObservation& obs) {
 LocalPerception::LocalPerception(PerceptionConfig config, std::vector<PerceptionSource> sources)
     : config_(config), sources_(std::move(sources)), last_acquired_(sources_.size()), seen_(sources_.size(), false) {}
 
+void LocalPerception::setRobotContext(const RobotContext& context) {
+    for (const PerceptionSource& source : sources_) {
+        source.provider->setRobotContext(context);
+    }
+}
+
 LocalPerceptionState LocalPerception::update(SteadyTime now) {
     LocalPerceptionState state;
     std::vector<SensorObservation> valid;
@@ -84,7 +90,9 @@ LocalPerceptionState LocalPerception::update(SteadyTime now) {
             }
         }
         if (status.validity == Validity::VALID) {
-            compensateAge(obs, status.age_s, config_.age_compensation_speed_mps);
+            if (!obs.time_terms_included) {   // a provider that accounted for time itself must not get the generic term on top
+                compensateAge(obs, status.age_s, config_.age_compensation_speed_mps);
+            }
             valid.push_back(obs);
             bool isNew = !seen_[i0] || obs.acquired_at != last_acquired_[i0];   // tracked per source
             if (isNew) {
@@ -94,7 +102,9 @@ LocalPerceptionState LocalPerception::update(SteadyTime now) {
             validIsNew.push_back(isNew);
         } else if (status.validity == Validity::STALE && source.role == SourceRole::SUPPLEMENTARY && obs.frame == Frame::ROBOT) {
             vetoOnly(obs);
-            compensateAge(obs, status.age_s, config_.age_compensation_speed_mps);
+            if (!obs.time_terms_included) {
+                compensateAge(obs, status.age_s, config_.age_compensation_speed_mps);
+            }
             valid.push_back(obs);
             validIsNew.push_back(false);   // a stale frame may veto, never counts as new evidence
         }

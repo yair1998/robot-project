@@ -60,6 +60,10 @@ class LocalPerception {
 public:
     LocalPerception(PerceptionConfig config, std::vector<PerceptionSource> sources);
 
+    // Forwards the robot's state for this tick to every provider (a no-op for providers that do not use it). Called by the
+    // control thread once per tick, right before update(now) of the same tick.
+    void setRobotContext(const RobotContext& context);
+
     LocalPerceptionState update(SteadyTime now);
 
 private:

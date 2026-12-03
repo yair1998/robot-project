@@ -66,6 +66,24 @@ add_executable(local-nav-tests tests/local_nav_test.cpp)
 target_compile_options(local-nav-tests PRIVATE -Wall -Wextra)
 target_link_libraries(local-nav-tests PRIVATE robot_core)
 
+# ROBOT-frame golden trace (r01): today's behaviour of the Python adapter, LocalPerception and ControlCore for ROBOT-frame
+# input, compared exactly at every gate. tests/data/robot_frame_golden.txt was generated once from the code before any
+# BODY-frame work and is never regenerated or edited. Hermetic: no network, no sleeps, a ManualClock.
+add_executable(robot-frame-golden-tests tests/robot_frame_golden_test.cpp)
+target_compile_options(robot-frame-golden-tests PRIVATE -Wall -Wextra)
+target_compile_definitions(robot-frame-golden-tests PRIVATE
+    GOLDEN_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/robot_frame_golden.txt")
+target_link_libraries(robot-frame-golden-tests PRIVATE robot_core)
+
+# BODY-frame perception (task M1): the pure placement math and uncertainty ledger, the robot-context plumbing, the adapter,
+# the behaviour through ControlCore and the startup check. Hermetic: no network, no sleeps, a ManualClock. A binary of its own,
+# so that local-nav-tests keeps a comparable check count.
+add_executable(placement-tests tests/placement_test.cpp)
+target_compile_options(placement-tests PRIVATE -Wall -Wextra)
+target_compile_definitions(placement-tests PRIVATE
+    VECTORS_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/body_to_world_vectors.txt")
+target_link_libraries(placement-tests PRIVATE robot_core)
+
 # Hermetic wire-format tests of the generated message code: protobuf only - no gRPC channel, no server, no network.
 # Non-zero exit code on any failure. The warning flags apply to the test source only, not to the generated code.
 add_executable(wire-tests
@@ -79,6 +97,8 @@ target_link_libraries(wire-tests PRIVATE protobuf::libprotobuf)
 enable_testing()
 add_test(NAME local_nav_tests COMMAND local-nav-tests)
 add_test(NAME wire_tests COMMAND wire-tests)
+add_test(NAME robot_frame_golden_tests COMMAND robot-frame-golden-tests)
+add_test(NAME placement_tests COMMAND placement-tests)
 
 # The same tests under ThreadSanitizer, with the core compiled in instrumented:  cmake -DROBOT_TSAN=ON ...
 option(ROBOT_TSAN "Also build local-nav-tests-tsan (ThreadSanitizer)" OFF)
@@ -89,4 +109,13 @@ if(ROBOT_TSAN)
     target_link_options(local-nav-tests-tsan PRIVATE -fsanitize=thread)
     target_link_libraries(local-nav-tests-tsan PRIVATE Threads::Threads)
     add_test(NAME local_nav_tests_tsan COMMAND local-nav-tests-tsan)
+
+    add_executable(placement-tests-tsan tests/placement_test.cpp ${ROBOT_CORE_SOURCES})
+    target_include_directories(placement-tests-tsan PRIVATE src)
+    target_compile_definitions(placement-tests-tsan PRIVATE
+        VECTORS_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/body_to_world_vectors.txt")
+    target_compile_options(placement-tests-tsan PRIVATE -fsanitize=thread -g -O1)
+    target_link_options(placement-tests-tsan PRIVATE -fsanitize=thread)
+    target_link_libraries(placement-tests-tsan PRIVATE Threads::Threads)
+    add_test(NAME placement_tests_tsan COMMAND placement-tests-tsan)
 endif()

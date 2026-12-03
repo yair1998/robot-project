@@ -79,6 +79,20 @@ void ControlCore::tick() {
     if (sim_ != nullptr) {
         sim_->setContext({has_target_, pose.position, leg_start_, leg_id_});
     }
+    // The robot's state for THIS tick, pushed once to every provider right before the update: the pose navigation uses (before
+    // the step), the body yaw at that pose, the reference heading navigation uses (the bearing to the waypoint, same inputs as
+    // LocalNavigationController::decide), the assumed speed bound (A1: the compensation speed, not an enforced maximum) and the
+    // pose history. A provider that does not need it ignores it.
+    RobotContext context;
+    context.now = now;
+    context.position = pose.position;
+    context.body_yaw_rad = motion_.bodyYaw();
+    if (has_target_) {
+        context.reference_heading_rad = bearing(pose.position, target_);
+    }
+    context.robot_speed_bound_mps = config_.perception.age_compensation_speed_mps;
+    context.history = &pose_history_;
+    perception_.setRobotContext(context);
     last_perception_ = perception_.update(now);
 
     NavInputs navIn;

@@ -1,9 +1,11 @@
 #include "python_perception_adapter.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
 #include "geometry.h"
+#include "placement.h"
 
 namespace robot {
 
@@ -24,11 +26,25 @@ void markOccupied(SectorReading& s, double range, double uncertainty, double con
     s.free_range_m.reset();   // a detection list never verifies the space in front of the obstacle
 }
 
+// The ONE place where an obstacle becomes a sector hazard, shared by both frames (the allowed refactor of the BODY work):
+//   - the ROBOT path passes spatial_bound_m = 0 and range_reduction_m = the sender's range uncertainty: the legacy rule, bit for
+//     bit (classifySector with rho == 0 is "skip beyond +-pi/2, |lateral| <= corridor -> AHEAD, else LEFT/RIGHT by the sign");
+//   - the BODY path passes the spatial bound of the placed point and its range reduction (placement.h).
+// Returns the decision; the sector is marked unless the obstacle is skipped as behind the robot.
+SectorDecision markObstacle(std::array<SectorReading, kSectorCount>& sectors, double range_m, double bearing_rad,
+                            double spatial_bound_m, double range_reduction_m, double confidence, double corridor_half_width_m) {
+    SectorDecision d = classifySector(range_m, bearing_rad, spatial_bound_m, corridor_half_width_m);
+    if (!d.skipped) {
+        markOccupied(sectors[index(d.sector)], range_m, range_reduction_m, confidence);
+    }
+    return d;
+}
+
 }  // namespace
 
 PythonPerceptionAdapter::PythonPerceptionAdapter(PythonAdapterConfig config, double corridor_half_width_m,
-                                                 const IClock& clock)
-    : config_(std::move(config)), corridor_half_width_m_(corridor_half_width_m), clock_(clock) {
+                                                 const IClock& clock, LogSink log)
+    : config_(std::move(config)), corridor_half_width_m_(corridor_half_width_m), clock_(clock), log_(std::move(log)) {
     if (config_.time_mode == PerceptionTimeMode::SHARED_CLOCK) {
         mapper_ = std::make_unique<SharedClockMapper>(config_.shared_clock_domain, config_.min_capture_uncertainty_s,
                                                       config_.max_future_s);
@@ -42,7 +58,14 @@ std::optional<RejectReason> PythonPerceptionAdapter::validateLocked(const Percep
                                                                     MappedTime* mapped) const {
     if (m.schema_version != config_.schema_version) return RejectReason::UNKNOWN_SCHEMA_VERSION;
     if (m.robot_id != config_.expected_robot_id) return RejectReason::WRONG_ROBOT_ID;
-    if (m.frame != "ROBOT") return RejectReason::UNSUPPORTED_FRAME;
+    // "BODY" is accepted in addition to "ROBOT" only when it is switched on; otherwise it is unsupported, exactly as before.
+    const bool body = m.frame == "BODY" && config_.body_frame_enabled;
+    if (m.frame != "ROBOT" && !body) return RejectReason::UNSUPPORTED_FRAME;
+    if (body) {
+        // Right after the frame check and before any per-obstacle loop, so an oversized message costs O(1).
+        if (m.sector_summary) return RejectReason::BODY_WITH_SECTOR_SUMMARY;
+        if (m.obstacles.size() > config_.max_obstacles_per_message) return RejectReason::TOO_MANY_OBSTACLES;
+    }
 
     if (m.sender_age_at_send_ms && !finite(*m.sender_age_at_send_ms)) return RejectReason::NON_FINITE_VALUE;
     if (m.sender_age_at_send_ms && *m.sender_age_at_send_ms < 0.0) return RejectReason::NEGATIVE_VALUE;
@@ -116,6 +139,159 @@ std::optional<RejectReason> PythonPerceptionAdapter::offer(const PerceptionMessa
     return std::nullopt;
 }
 
+void PythonPerceptionAdapter::setRobotContext(const RobotContext& context) {
+    context_ = context;   // control thread only, like snapshot(): no lock needed (see the header)
+}
+
+PythonPerceptionAdapter::SnapshotOutcome PythonPerceptionAdapter::placeBody(const Slot& slot, SteadyTime now, double age_s,
+                                                                            SensorObservation& obs) const {
+    SnapshotOutcome out;
+    const std::vector<PerceivedObstacle>& obstacles = slot.message.obstacles;
+    if (obs.validity == Validity::UNAVAILABLE || obstacles.empty()) {
+        return out;   // mode NONE: no placement and no pose lookup; an UNAVAILABLE observation contributes nothing
+    }
+
+    // Everything the placement needs, checked in the contract's precedence order (first match wins).
+    std::optional<PlacementFallback> why;
+    PoseLookup look;
+    if (!context_ || context_->now != now) {
+        why = PlacementFallback::NO_CONTEXT;   // a context of another tick is never used
+    } else if (context_->history == nullptr) {
+        why = PlacementFallback::NO_HISTORY;
+    } else {
+        look = context_->history->poseAt(slot.mapped.acquired_at);   // once per snapshot; no adapter lock is held
+        switch (look.status) {
+            case PoseLookupStatus::EMPTY: why = PlacementFallback::EMPTY; break;
+            case PoseLookupStatus::TOO_OLD: why = PlacementFallback::TOO_OLD; break;
+            case PoseLookupStatus::TOO_NEW: why = PlacementFallback::TOO_NEW; break;
+            case PoseLookupStatus::GAP_TOO_LARGE: why = PlacementFallback::GAP_TOO_LARGE; break;
+            case PoseLookupStatus::OK_EXACT:
+            case PoseLookupStatus::OK_INTERPOLATED:
+                if (!look.pose.body_yaw_rad) {
+                    why = PlacementFallback::NO_YAW;
+                } else if (!context_->reference_heading_rad && !context_->body_yaw_rad) {
+                    why = PlacementFallback::NO_REFERENCE;
+                }
+                break;
+        }
+    }
+
+    out.diagnostics.obstacles.reserve(obstacles.size());
+    if (why) {
+        // The fallback: no pose is known, so neither the robot's nor the obstacle's motion can be applied geometrically. Every
+        // obstacle vetoes in ALL THREE sectors at its stated range (no behind skip: the geometry is unknown). The adapter adds the
+        // obstacle's possible motion v_o * max(0, age_s) to the sender's range uncertainty; time_terms_included stays false, so
+        // LocalPerception adds the generic robot-motion term max(0, age_s) * v_r on top (a bound only under assumption A1):
+        //   fused hazard_m = max(0, range - u_s - (v_r + v_o) * max(0, age_s)), each speed bound once.
+        out.diagnostics.mode = PlacementMode::FALLBACK;
+        out.diagnostics.reason = *why;
+        const double obstacle_motion = detail::strictTerm(config_.obstacle_speed_bound_mps) * detail::strictTerm(age_s);
+        for (const PerceivedObstacle& o : obstacles) {
+            const double reduction = o.range_uncertainty_m + obstacle_motion;
+            for (Sector s : {Sector::AHEAD, Sector::LEFT, Sector::RIGHT}) {
+                markOccupied(obs.sectors[index(s)], o.range_m, reduction, o.confidence);
+            }
+            ObstaclePlacement p;
+            p.range_m = o.range_m;
+            p.range_reduction_m = reduction;
+            out.diagnostics.obstacles.push_back(p);
+        }
+        out.fallback_obstacles = obstacles.size();
+        return out;
+    }
+
+    // Placed: the robot's known ego-motion between T and now is exact geometry (pose at T from the history, pose now from the
+    // control loop); every remaining effect is one named term of the ledger (placement.h).
+    const RobotContext& ctx = *context_;
+    const double psi = *look.pose.body_yaw_rad;
+    const double reference = ctx.reference_heading_rad ? *ctx.reference_heading_rad : *ctx.body_yaw_rad;
+    out.diagnostics.mode = PlacementMode::PLACED;
+    obs.time_terms_included = true;   // the generic age term must not be added on top (it would count the ego-motion twice)
+    for (const PerceivedObstacle& o : obstacles) {
+        ObstaclePlacement p;
+        p.world = bodyToWorld(look.pose.position, psi, o.range_m, o.bearing_rad);
+        RangeBearing rb = worldToReference(p.world, ctx.position, reference);
+        PlacementLedgerInputs in;
+        in.u_s = o.range_uncertainty_m;
+        in.u_pos = config_.placement_position_uncertainty_m;
+        in.u_yaw = config_.placement_yaw_uncertainty_rad;
+        in.r_meas = o.range_m;   // the sender's ORIGINAL measured range, not the current one
+        in.delta_s = slot.mapped.uncertainty_s;
+        in.v_r = ctx.robot_speed_bound_mps;   // the ASSUMED robot speed bound (A1)
+        in.v_o = config_.obstacle_speed_bound_mps;
+        in.age_s = age_s;
+        PlacementLedger ledger = placementLedger(in);
+        SectorDecision d = markObstacle(obs.sectors, rb.range_m, rb.bearing_rad, ledger.spatial_bound_m,
+                                        ledger.range_reduction_m, o.confidence, corridor_half_width_m_);
+        p.range_m = rb.range_m;
+        p.bearing_rad = rb.bearing_rad;
+        p.sector = d.sector;
+        p.skipped_behind = d.skipped;
+        p.retained_behind = d.retained_behind;
+        p.range_reduction_m = ledger.range_reduction_m;
+        p.spatial_bound_m = ledger.spatial_bound_m;
+        if (d.skipped) {
+            ++out.behind_skipped;
+        } else {
+            ++out.placed_obstacles;
+            if (d.retained_behind) {
+                ++out.behind_retained;
+            }
+        }
+        out.diagnostics.obstacles.push_back(p);
+    }
+    return out;
+}
+
+void PythonPerceptionAdapter::publish(SnapshotOutcome&& outcome, SteadyTime now) {
+    std::vector<std::string> lines;   // written AFTER the mutex is released
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const PlacementMode mode = outcome.diagnostics.mode;
+        const PlacementFallback reason = outcome.diagnostics.reason;
+        if (mode == PlacementMode::PLACED) {
+            ++stats_.placed_snapshots;
+        } else if (mode == PlacementMode::FALLBACK) {
+            ++stats_.fallback_snapshots[static_cast<size_t>(reason)];
+        }
+        stats_.placed_obstacles += outcome.placed_obstacles;
+        stats_.behind_skipped += outcome.behind_skipped;
+        stats_.behind_retained += outcome.behind_retained;
+        stats_.fallback_obstacles += outcome.fallback_obstacles;
+
+        // Edge-triggered lines, never one per tick. This state only decides which line is written; it never changes what
+        // snapshot() returns. An episode is a run of consecutive FALLBACK snapshots; any snapshot that is not FALLBACK ends it.
+        if (mode == PlacementMode::FALLBACK) {
+            if (!previous_was_fallback_) {
+                episode_start_ = now;
+                episode_escalated_ = false;
+                lines.push_back(std::string("[python] placement fallback: ") + toString(reason));
+            } else if (reason != previous_reason_) {
+                lines.push_back(std::string("[python] placement fallback: ") + toString(reason));
+            }
+            double elapsed = secondsBetween(episode_start_, now);
+            if (!episode_escalated_ && elapsed >= config_.unavailable_after_s) {
+                episode_escalated_ = true;   // once per episode
+                lines.push_back(std::string("[python] placement fallback persists: ") + toString(reason) + " for " + fmt(elapsed, 1)
+                                + " s - all sectors vetoed while frames keep arriving");
+            }
+            previous_was_fallback_ = true;
+            previous_reason_ = reason;
+        } else {
+            if (mode == PlacementMode::PLACED && previous_was_fallback_) {
+                lines.push_back("[python] placement restored");
+            }
+            previous_was_fallback_ = false;
+        }
+        last_placement_ = std::move(outcome.diagnostics);
+    }
+    if (log_) {
+        for (const std::string& line : lines) {
+            log_(line);
+        }
+    }
+}
+
 SensorObservation PythonPerceptionAdapter::snapshot(SteadyTime now) {
     SensorObservation obs;
     obs.source_id = config_.source_id;
@@ -133,6 +309,7 @@ SensorObservation PythonPerceptionAdapter::snapshot(SteadyTime now) {
     if (!slot) {
         obs.validity = Validity::UNAVAILABLE;
         obs.detail = "no message received";
+        publish(SnapshotOutcome{}, now);
         return obs;
     }
 
@@ -151,14 +328,13 @@ SensorObservation PythonPerceptionAdapter::snapshot(SteadyTime now) {
         obs.detail = "silent for " + std::to_string(age) + " s";
     }
 
+    if (slot->message.frame == "BODY") {
+        publish(placeBody(*slot, now, age, obs), now);
+        return obs;
+    }
+
     for (const PerceivedObstacle& o : slot->message.obstacles) {
-        if (std::fabs(o.bearing_rad) > kPi / 2.0) {
-            continue;   // behind the robot: outside every sector
-        }
-        double lateral = o.range_m * std::sin(o.bearing_rad);
-        Sector sector = std::fabs(lateral) <= corridor_half_width_m_ ? Sector::AHEAD
-                        : (o.bearing_rad > 0.0 ? Sector::LEFT : Sector::RIGHT);
-        markOccupied(obs.sectors[index(sector)], o.range_m, o.range_uncertainty_m, o.confidence);
+        markObstacle(obs.sectors, o.range_m, o.bearing_rad, 0.0, o.range_uncertainty_m, o.confidence, corridor_half_width_m_);
     }
     if (slot->message.sector_summary) {
         for (int i = 0; i < kSectorCount; ++i) {
@@ -175,12 +351,18 @@ SensorObservation PythonPerceptionAdapter::snapshot(SteadyTime now) {
             }
         }
     }
+    publish(SnapshotOutcome{}, now);
     return obs;
 }
 
 AdapterStats PythonPerceptionAdapter::stats() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return stats_;
+}
+
+PlacementDiagnostics PythonPerceptionAdapter::lastPlacement() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_placement_;
 }
 
 }  // namespace robot

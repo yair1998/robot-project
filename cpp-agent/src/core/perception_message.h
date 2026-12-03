@@ -17,7 +17,24 @@ namespace robot {
 //
 // Units and conventions:
 //   - distances in meters, angles in radians, ages and uncertainties in milliseconds, capture times in nanoseconds;
-//   - frame must be "ROBOT": bearings are relative to the robot's reference heading, positive to the LEFT;
+//   - frame is "ROBOT" or "BODY":
+//       "ROBOT": bearings are relative to the robot's REFERENCE heading (the bearing from the robot to Java's active waypoint),
+//                positive to the LEFT. A separate process cannot know that heading, so no real Python source can use this
+//                frame; it is unchanged.
+//       "BODY":  stated at the CAPTURE instant in the robot's body frame at that instant: origin at the robot position (the
+//                reference point of Pose::position), +x along the body yaw (where the body physically points, never the
+//                commanded heading), +y to the LEFT; the bearing is counter-clockwise from body +x (positive to the left), the
+//                range is the planar distance in metres. The SENDER does the camera-to-body calibration and publishes BODY (the
+//                robot knows nothing about the camera); the robot associates the pose it had at the mapped capture time
+//                (PoseHistory) and expresses the obstacle in the current navigation frame itself (placement.h).
+//                Accepted only when PythonAdapterConfig::body_frame_enabled is true; by default it is false and a "BODY" frame
+//                is UNSUPPORTED_FRAME, exactly as before BODY existed.
+//   - BODY is hazard-only: it carries obstacles and nothing else. A BODY message with a sector_summary is REJECTED
+//     (BODY_WITH_SECTOR_SUMMARY) and so is one with more than max_obstacles_per_message obstacles (TOO_MANY_OBSTACLES, checked
+//     before any per-obstacle work). width_m is accepted and ignored. (The ROBOT frame is unchanged, including its summaries.)
+//   - cadence (BODY): ONE message per capture, INCLUDING captures with zero obstacles, at >= 5 Hz. Silence is not "no hazards":
+//     the last message becomes STALE (it may still veto, it verifies nothing) after stale_after_s and UNAVAILABLE after
+//     unavailable_after_s.
 //   - session_id is random per sender start; sequence increases within a session (transport order).
 //
 // Time contract (clock_mapper.h has the clock-domain rules):
@@ -84,6 +101,8 @@ enum class RejectReason {
     CLOCK_DOMAIN_MISMATCH,    // SHARED_CLOCK: clock_domain is not the configured domain
     TIMESTAMP_IN_FUTURE,      // SHARED_CLOCK: the capture lies later than receipt + max_future_s
     DUPLICATE_FRAME,          // same session and the frame_id of the last accepted message: a re-sent capture
+    BODY_WITH_SECTOR_SUMMARY, // BODY only: a sector_summary is not allowed (a BODY message is hazard-only)
+    TOO_MANY_OBSTACLES,       // BODY only: more than PythonAdapterConfig::max_obstacles_per_message obstacles
     COUNT
 };
 
@@ -100,6 +119,8 @@ inline const char* toString(RejectReason r) {
         case RejectReason::CLOCK_DOMAIN_MISMATCH: return "CLOCK_DOMAIN_MISMATCH";
         case RejectReason::TIMESTAMP_IN_FUTURE: return "TIMESTAMP_IN_FUTURE";
         case RejectReason::DUPLICATE_FRAME: return "DUPLICATE_FRAME";
+        case RejectReason::BODY_WITH_SECTOR_SUMMARY: return "BODY_WITH_SECTOR_SUMMARY";
+        case RejectReason::TOO_MANY_OBSTACLES: return "TOO_MANY_OBSTACLES";
         case RejectReason::COUNT: break;
     }
     return "?";

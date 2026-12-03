@@ -9,25 +9,29 @@
 // never compared with it directly: clock_mapper.h maps what a perception sender stated (a capture stamp in a SHARED kernel
 // clock domain, or - the fallback - its age at send time plus a transport bound) to ONE robot-clock time T with a half-width
 // uncertainty delta, or rejects it. The position error delta adds is about speed * delta and belongs in the observation's
-// uncertainty. Java sees robot poses only in the robot's domain: a global observation relayed by C++ must carry the
-// robot-domain time T. This class only makes "the robot pose at robot time T" answerable, reliably or with an explicit
-// refusal.
+// uncertainty. Java sees robot poses only in the robot's domain. The requirement is that an observation is associated with
+// a pose in the ROBOT's clock domain, whoever does it (the C++ robot today, in the BODY path of PythonPerceptionAdapter; Java
+// ingestion later): it uses the robot-domain time T, never another process's timestamp. This class only makes "the robot
+// pose at robot time T" answerable, reliably or with an explicit refusal.
 //
-// Pose association for a perception observation (AD8; documented now, the code belongs to the Python phase, R2). The
-// existing "ROBOT" frame is relative to the REFERENCE heading (the bearing to the active waypoint), which a sender cannot
-// know and must not be asked for. The first real Python source will report in a BODY frame at its capture time (origin at
-// the position at capture, x forward, y left, bearings counter-clockwise positive); C++ composes camera -> body
-// (extrinsics) -> world (position and body yaw from poseAt at the MAPPED capture time) -> the sector frame now. Until that
-// conversion exists the adapter accepts only ROBOT, so nothing from Python can be placed in production. poseAt decides:
+// Pose association for a perception observation (AD8; implemented in M1 by the BODY path of PythonPerceptionAdapter, see
+// placement.h and docs/perception/body-frame-contract.md). The existing "ROBOT" frame is relative to the REFERENCE heading
+// (the bearing to the active waypoint), which a sender cannot know and must not be asked for. A real Python source reports in
+// a BODY frame at its capture time (origin at the position at capture, x forward, y left, bearings counter-clockwise
+// positive; the SENDER does the camera -> body calibration); the robot composes body -> world (position and body yaw from
+// poseAt at the MAPPED capture time) -> the sector frame now. The adapter accepts BODY only when python.body_frame_enabled is
+// set (default off); with it off nothing from Python can be placed. poseAt decides:
 //   OK_EXACT / OK_INTERPOLATED with a yaw   -> use position and body yaw; add speed * uncertainty_s to the position uncertainty
 //   OK_* without a yaw                      -> cannot be placed in the world: never used to verify free space (P2, P3)
 //   TOO_NEW (capture after the newest pose) -> not a verdict: retry on the next tick while the conservative age is inside
 //                                              stale_after_s; NEVER extrapolate
 //   TOO_OLD, GAP_TOO_LARGE, EMPTY           -> reject the placement with an explicit, counted reason; never silently use
 //                                              "the current pose"
-// OPEN POINT (R8, Python phase): a HAZARD that cannot be placed must not be dropped silently - that loses a veto. The safe
-// default is a conservative veto in the sectors the sensor covers (range reduced by age * speed and by the uncertainty);
-// decide it together with the transforms.
+// DECIDED (R8, M1): a HAZARD that cannot be placed is not dropped - that would lose a veto. The whole message is vetoed in ALL
+// THREE sectors at its stated range, reduced by the robot's possible motion (the generic age * speed term of LocalPerception)
+// and the obstacle's possible motion (v_o * age), and counted with its reason (PlacementFallback). The fallback is stateless:
+// recomputed from the stored message at every snapshot (a cause that clears is retried automatically), it adds no latch and no
+// timer, and it lives exactly as long as the message does (VALID, then STALE veto-only, then UNAVAILABLE).
 //
 // Frames: world W in metres (Java's graph and waypoints); yaw counter-clockwise from +x in radians, in (-pi, pi].
 // body_yaw_rad is where the body physically points (IMotionBackend::bodyYaw), never the commanded heading

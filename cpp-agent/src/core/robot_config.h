@@ -55,6 +55,21 @@ struct PythonAdapterConfig {
     double max_future_s = 0.005;                // SHARED_CLOCK: a capture later than receipt + this is rejected
     double assumed_max_transport_latency_s = 0.0;   // RELATIVE_AGE: longest accepted send-to-receive delay. 0 = in-process
                                                     // injection only; the Python-phase receiver MUST set it > 0
+
+    // BODY frame (docs/perception/body-frame-contract.md). BODY is opt-in: while body_frame_enabled is false a "BODY" message is
+    // UNSUPPORTED_FRAME, exactly as before BODY existed, so the defaults reproduce today's live behaviour. Enable it only
+    // together with a motion backend that reports its body yaw (main() checks this at startup when it is true).
+    bool body_frame_enabled = false;
+    // UNCALIBRATED placeholders from here on.
+    size_t max_obstacles_per_message = 64;          // a BODY message with more is TOO_MANY_OBSTACLES (BODY adds trigonometry per
+                                                    // obstacle on the control thread); nothing is limited on the ROBOT path
+    double placement_position_uncertainty_m = 0.05; // u_pos: residual position error of the placed point (pose history,
+                                                    // calibration); on the range reduction and the spatial bound
+    double placement_yaw_uncertainty_rad = 0.03;    // u_yaw (about 1.7 deg): residual error of the capture-time body yaw, applied
+                                                    // as r_meas * u_yaw (r_meas = the sender's original range) on the range
+                                                    // reduction and the spatial bound
+    double obstacle_speed_bound_mps = 1.0;          // v_o: how fast an obstacle itself may move since the capture; applied as
+                                                    // v_o * max(0, age_s) on the range reduction and the spatial bound
 };
 
 struct NavConfig {

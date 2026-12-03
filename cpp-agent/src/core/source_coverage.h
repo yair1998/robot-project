@@ -133,4 +133,49 @@ inline std::vector<ConfigFinding> checkRobotConfig(const RobotConfig& c,
     return findings;
 }
 
+// Prerequisites of the BODY frame (docs/perception/body-frame-contract.md). They matter ONLY when BODY is switched on: while
+// python.body_frame_enabled is false (the default) this returns no finding at all, for any reason - in particular a backend that does
+// not know its body yaw does not prevent startup while BODY is off and the Python source is SUPPLEMENTARY (as main() builds it).
+// With BODY enabled every violation is an ERROR of its own (main() refuses to start): a motion backend without a body yaw (a BODY frame
+// cannot be placed without the pose orientation at the capture time); a pose history that does not cover the longest life of a message
+// (capacity * control_period_s < unavailable_after_s + 2 * control_period_s: the pose at T would already be evicted while the message
+// still vetoes); a non-finite or negative placement position uncertainty, placement yaw uncertainty or obstacle speed bound (a negative
+// or unknown term would lower the conservative bound); no room for even one obstacle per message. checkRobotConfig is not altered.
+inline std::vector<ConfigFinding> checkBodyFramePrerequisites(bool backend_knows_body_yaw, const RobotConfig& c) {
+    std::vector<ConfigFinding> findings;
+    if (!c.python.body_frame_enabled) {
+        return findings;
+    }
+    if (!backend_knows_body_yaw) {
+        findings.push_back({true, "python.body_frame_enabled is true but the motion backend does not report its body yaw "
+                                  "(IMotionBackend::bodyYaw() is empty): a BODY frame cannot be placed without it"});
+    }
+    double covered_s = static_cast<double>(c.pose_history.capacity) * c.control_period_s;
+    double needed_s = c.python.unavailable_after_s + 2.0 * c.control_period_s;
+    if (covered_s < needed_s) {
+        findings.push_back({true, "pose_history.capacity (" + std::to_string(c.pose_history.capacity) + ") * control_period_s ("
+                                      + fmt(c.control_period_s) + ") covers " + fmt(covered_s) + " s, less than python.unavailable_after_s ("
+                                      + fmt(c.python.unavailable_after_s) + ") + 2 * control_period_s = " + fmt(needed_s)
+                                      + " s: the pose at a message's capture time would be evicted while the message still vetoes"});
+    }
+    auto badTerm = [](double v) { return !std::isfinite(v) || v < 0.0; };
+    if (badTerm(c.python.placement_position_uncertainty_m)) {
+        findings.push_back({true, "python.placement_position_uncertainty_m (" + fmt(c.python.placement_position_uncertainty_m, 3)
+                                      + ") must be finite and >= 0"});
+    }
+    if (badTerm(c.python.placement_yaw_uncertainty_rad)) {
+        findings.push_back({true, "python.placement_yaw_uncertainty_rad (" + fmt(c.python.placement_yaw_uncertainty_rad, 3)
+                                      + ") must be finite and >= 0"});
+    }
+    if (badTerm(c.python.obstacle_speed_bound_mps)) {
+        findings.push_back({true, "python.obstacle_speed_bound_mps (" + fmt(c.python.obstacle_speed_bound_mps, 3)
+                                      + ") must be finite and >= 0"});
+    }
+    if (c.python.max_obstacles_per_message < 1) {
+        findings.push_back({true, "python.max_obstacles_per_message (" + std::to_string(c.python.max_obstacles_per_message)
+                                      + ") is below 1: no BODY message could carry an obstacle"});
+    }
+    return findings;
+}
+
 }  // namespace robot
